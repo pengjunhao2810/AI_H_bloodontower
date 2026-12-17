@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math/rand"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 
+	"botc-server/internal/aiclient"
+	"botc-server/internal/engine"
 	"botc-server/internal/model"
 	"botc-server/internal/room"
 	"botc-server/internal/ws"
@@ -131,7 +134,7 @@ func (h *Handler) Register(c *gin.Context) {
 		return
 	}
 	u := model.User{Username: req.Username, PasswordHash: string(hash), Email: req.Email, Phone: req.Phone,
-		Coins: 100, Avatar: "😀", ChatFrame: "default", IsOnline: true, LastActive: time.Now()}
+		Avatar: "😀", ChatFrame: "default", IsOnline: true, LastActive: time.Now()}
 	if err := h.DB.Create(&u).Error; err != nil {
 		Fail(c, 500, "服务器错误")
 		return
@@ -168,15 +171,18 @@ func (h *Handler) Login(c *gin.Context) {
 	u.LastActive = time.Now()
 	h.DB.Save(&u)
 	setLogin(c, u.ID)
-	OK(c, gin.H{"user": gin.H{"id": u.ID, "username": u.Username, "coins": u.Coins, "avatar": u.Avatar, "title": u.Title, "chat_frame": u.ChatFrame, "email": u.Email, "phone": u.Phone}})
+	OK(c, gin.H{"user": gin.H{"id": u.ID, "username": u.Username, "chat_frame": u.ChatFrame}})
 }
 
-// Logout 登出
+// Logout 登出：清掉服务端会话（否则刷新后会重新登录）
 func (h *Handler) Logout(c *gin.Context) {
 	if u := CurrentUser(c, h.DB); u != nil {
 		u.IsOnline = false
 		h.DB.Save(u)
 	}
+	s := sessions.Default(c)
+	s.Clear()
+	_ = s.Save()
 	OK(c, nil)
 }
 
@@ -187,9 +193,7 @@ func (h *Handler) Me(c *gin.Context) {
 		Fail(c, 401, "未登录")
 		return
 	}
-	OK(c, gin.H{"user": gin.H{"id": u.ID, "username": u.Username, "coins": u.Coins,
-		"avatar": u.Avatar, "title": u.Title, "chat_frame": u.ChatFrame,
-		"email": u.Email, "phone": u.Phone}})
+	OK(c, gin.H{"user": gin.H{"id": u.ID, "username": u.Username, "chat_frame": u.ChatFrame}})
 }
 
 // LLMPing 大模型连通性测试（添加 AI 前校验 Key/端点可用性）
@@ -209,6 +213,38 @@ func (h *Handler) LLMPing(c *gin.Context) {
 	result, ok := h.Mgr.AI.Ping(req.LLMConf)
 	_ = ok
 	OK(c, result)
+}
+
+// AskAI 赛后自由问答：房主点击 AI 玩家，询问对局体验/疑问
+func (h *Handler) AskAI(c *gin.Context) {
+	u := CurrentUser(c, h.DB)
+	if u == nil {
+		Fail(c, 401, "未登录")
+		return
+	}
+	var req struct {
+		Number   int    `json:"number"`
+		Username string `json:"username"`
+		Question string `json:"question"`
+		RoomCode string `json:"room_code"`
+		LLMConf  string `json:"llm_conf"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Question) == "" {
+		Fail(c, 400, "参数错误")
+		return
+	}
+	ans, ok := h.Mgr.AI.Ask(aiclient.AskReq{
+		RoomCode: req.RoomCode,
+		RoleName: req.Username,
+		Number:   req.Number,
+		Question: req.Question,
+		LLMConf:  req.LLMConf,
+	})
+	if !ok {
+		Fail(c, 502, "AI 服务不可用")
+		return
+	}
+	OK(c, gin.H{"answer": ans})
 }
 
 // AIUsage 查询大模型 Token 用量统计（转发 Python AI 服务）
@@ -334,101 +370,6 @@ func checkCaptcha(c *gin.Context, input string) bool {
 	return strings.EqualFold(v, input)
 }
 
-// 每日任务静态定义
-type TaskDef struct {
-	Key    string `json:"key"`
-	Name   string `json:"name"`
-	Target int    `json:"target"`
-	Reward int    `json:"reward"`
-}
-
-var taskDefs = []TaskDef{
-	{Key: "play", Name: "完成 1 场对局", Target: 1, Reward: 50},
-	{Key: "win", Name: "赢得 1 场对局", Target: 1, Reward: 100},
-	{Key: "chat", Name: "在对局中发言 5 次", Target: 5, Reward: 30},
-}
-
-func today() string {
-	return time.Now().Format("2006-01-02")
-}
-
-// TaskProgress 更新每日任务进度（HTTP 层薄封装）
-func TaskProgress(db *gorm.DB, uid uint, key string, delta int) {
-	model.TaskProgress(db, uid, key, delta, targetOf(key))
-}
-
-func targetOf(key string) int {
-	for _, d := range taskDefs {
-		if d.Key == key {
-			return d.Target
-		}
-	}
-	return 1
-}
-
-// Tasks 今日任务列表（进度+领取奖励）
-func (h *Handler) Tasks(c *gin.Context) {
-	u := CurrentUser(c, h.DB)
-	if u == nil {
-		Fail(c, 401, "未登录")
-		return
-	}
-	var records []model.DailyTask
-	h.DB.Where("user_id = ? AND date = ?", u.ID, today()).Find(&records)
-	rmap := map[string]model.DailyTask{}
-	for _, r := range records {
-		rmap[r.TaskKey] = r
-	}
-	tasks := []gin.H{}
-	for _, d := range taskDefs {
-		r, ok := rmap[d.Key]
-		progress, done, claimed := 0, false, false
-		if ok {
-			progress, done, claimed = r.Progress, r.Done, r.Claimed
-		}
-		tasks = append(tasks, gin.H{
-			"key": d.Key, "name": d.Name, "target": d.Target, "reward": d.Reward,
-			"progress": progress, "done": done, "claimed": claimed,
-		})
-	}
-	OK(c, gin.H{"tasks": tasks, "coins": u.Coins})
-}
-
-// TaskClaim 领取任务奖励
-func (h *Handler) TaskClaim(c *gin.Context) {
-	u := CurrentUser(c, h.DB)
-	if u == nil {
-		Fail(c, 401, "未登录")
-		return
-	}
-	var req struct {
-		Key string `json:"key"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.Key == "" {
-		Fail(c, 400, "参数错误")
-		return
-	}
-	var t model.DailyTask
-	if err := h.DB.Where("user_id = ? AND date = ? AND task_key = ?", u.ID, today(), req.Key).First(&t).Error; err != nil {
-		Fail(c, 400, "任务未完成")
-		return
-	}
-	if !t.Done || t.Claimed {
-		Fail(c, 400, "任务未完成或已领取")
-		return
-	}
-	reward := 0
-	for _, d := range taskDefs {
-		if d.Key == req.Key {
-			reward = d.Reward
-		}
-	}
-	t.Claimed = true
-	h.DB.Save(&t)
-	h.DB.Model(&model.User{}).Where("id = ?", u.ID).Update("coins", gorm.Expr("coins + ?", reward))
-	OK(c, gin.H{"reward": reward})
-}
-
 // Leaderboard 胜率排行榜（至少 3 场对局上榜，前 20）
 func (h *Handler) Leaderboard(c *gin.Context) {
 	var logs []model.GameLog
@@ -495,43 +436,6 @@ func (h *Handler) Leaderboard(c *gin.Context) {
 }
 
 // Profile 更新个人资料（昵称/邮箱/电话）
-func (h *Handler) Profile(c *gin.Context) {
-	u := CurrentUser(c, h.DB)
-	if u == nil {
-		Fail(c, 401, "未登录")
-		return
-	}
-	var req struct {
-		Username string `json:"username"`
-		Email    string `json:"email"`
-		Phone    string `json:"phone"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "参数错误")
-		return
-	}
-	updates := map[string]any{}
-	if req.Username != "" && req.Username != u.Username {
-		var cnt int64
-		h.DB.Model(&model.User{}).Where("username = ? AND id != ?", req.Username, u.ID).Count(&cnt)
-		if cnt > 0 {
-			Fail(c, 400, "昵称已被占用")
-			return
-		}
-		updates["username"] = req.Username
-	}
-	if req.Email != "" {
-		updates["email"] = req.Email
-	}
-	if req.Phone != "" {
-		updates["phone"] = req.Phone
-	}
-	if len(updates) > 0 {
-		h.DB.Model(&model.User{}).Where("id = ?", u.ID).Updates(updates)
-	}
-	OK(c, gin.H{"ok": true})
-}
-
 // Announcements 公示栏（静态公告）
 func (h *Handler) Announcements(c *gin.Context) {
 	OK(c, gin.H{"announcements": []gin.H{
@@ -539,11 +443,6 @@ func (h *Handler) Announcements(c *gin.Context) {
 		{"title": "多源大模型支持", "content": "AI 玩家支持 DeepSeek、智谱、Kimi、通义、混元、硅基流动等 9 大服务商，座位级独立配置，形成多源混战。", "date": "2026-09-25"},
 		{"title": "电子斗蛐蛐上线", "content": "纯 AI 对战观战模式：上帝视角看私聊、技能与角色，赛后生成完整对局记录。", "date": "2026-09-28"},
 	}})
-}
-
-// GrantGameReward 对局结束金币结算与任务进度（finishGame 调用）
-func GrantGameReward(db *gorm.DB, uid uint, won bool) {
-	model.GrantGameReward(db, uid, won)
 }
 
 func max(a, b int) int {
@@ -568,21 +467,16 @@ func (h *Handler) ArenaCreate(c *gin.Context) {
 }
 
 // CreateRoom 创建房间（HTTP 仅做入口，状态全在房间 Actor）
-// 支持剧本演绎模式：POST body {"drama": true} → 1 真人 + AI 导演扮演全场 NPC
 func (h *Handler) CreateRoom(c *gin.Context) {
 	u := CurrentUser(c, h.DB)
 	if u == nil {
 		Fail(c, 401, "未登录")
 		return
 	}
-	var req struct {
-		Drama bool `json:"drama"`
-	}
-	_ = c.ShouldBindJSON(&req)
 	code := genRoomCode(h.DB)
-	r := h.Mgr.Create(code, u.ID, u.Username, req.Drama)
+	r := h.Mgr.Create(code, u.ID, u.Username)
 	OK(c, gin.H{"room": gin.H{
-		"room_code": r.Code, "host_id": r.HostID, "max_players": r.MaxPlayers, "drama": r.Drama,
+		"room_code": r.Code, "host_id": r.HostID, "max_players": r.MaxPlayers,
 	}})
 }
 
@@ -615,6 +509,45 @@ func (h *Handler) PendingChoice(c *gin.Context) {
 	case <-time.After(3 * time.Second):
 		OK(c, gin.H{"pending_choice": nil, "my_number": 0})
 	}
+}
+
+// ScriptInfo 剧本资料：角色技能表 + 夜晚行动顺序（前端"角色技能/夜晚顺序"标签用）
+func (h *Handler) ScriptInfo(c *gin.Context) {
+	type roleInfo struct {
+		Key     string `json:"key"`
+		Name    string `json:"name"`
+		Team    string `json:"team"`
+		Ability string `json:"ability"`
+		First   bool   `json:"first"`
+		Other   bool   `json:"other"`
+	}
+	rank := map[string]int{"townsfolk": 0, "outsider": 1, "minion": 2, "demon": 3}
+	roles := make([]roleInfo, 0, len(engine.Roles))
+	for k, ri := range engine.Roles {
+		roles = append(roles, roleInfo{Key: k, Name: ri.Name, Team: string(ri.Team), Ability: ri.Ability, First: ri.FirstNight, Other: ri.OtherNights})
+	}
+	sort.Slice(roles, func(i, j int) bool {
+		if rank[roles[i].Team] != rank[roles[j].Team] {
+			return rank[roles[i].Team] < rank[roles[j].Team]
+		}
+		return roles[i].Key < roles[j].Key
+	})
+	order := func(keys []string) []gin.H {
+		out := []gin.H{}
+		for _, k := range keys {
+			name := k
+			if ri, ok := engine.Roles[k]; ok {
+				name = ri.Name
+			}
+			out = append(out, gin.H{"key": k, "name": name})
+		}
+		return out
+	}
+	OK(c, gin.H{
+		"roles":       roles,
+		"night_first": order(engine.NightOrderFirst),
+		"night_other": order(engine.NightOrderOther),
+	})
 }
 
 func genRoomCode(db *gorm.DB) string {

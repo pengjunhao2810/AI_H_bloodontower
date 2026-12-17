@@ -13,24 +13,12 @@ type User struct {
 	PasswordHash string    `gorm:"size:200;not null" json:"-"`
 	Email        string    `gorm:"size:100" json:"email"`
 	Phone        string    `gorm:"size:30" json:"phone"`
-	Coins        int       `gorm:"default:100" json:"coins"`        // 金币（新用户送 100）
 	Avatar       string    `gorm:"size:50;default:'😀'" json:"avatar"`     // 头像（emoji/预设ID）
 	Title        string    `gorm:"size:50;default:''" json:"title"`  // 荣耀称号
 	ChatFrame    string    `gorm:"size:30;default:'default'" json:"chat_frame"` // 聊天框样式
 	CreatedAt    time.Time `json:"created_at"`
 	IsOnline     bool      `json:"is_online"`
 	LastActive   time.Time `json:"last_active"`
-}
-
-// DailyTask 每日任务进度（用户×日期×任务类型）
-type DailyTask struct {
-	ID       uint      `gorm:"primaryKey" json:"id"`
-	UserID   uint      `gorm:"index;not null" json:"user_id"`
-	Date     string    `gorm:"size:10;index;not null" json:"date"` // 2026-09-29
-	TaskKey  string    `gorm:"size:30;not null" json:"task_key"`   // play/win/chat/slayer
-	Progress int       `json:"progress"`
-	Done     bool      `json:"done"`
-	Claimed  bool      `json:"claimed"` // 是否已领取奖励
 }
 
 // Room 房间记录（持久层：房间元信息与座位，用于断线恢复）
@@ -45,7 +33,7 @@ type Room struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	GameData   string     `gorm:"type:text" json:"-"` // 对局快照 JSON（重启恢复）
 	WatchMode  bool       `gorm:"default:false" json:"watch_mode"` // 电子斗蛐蛐观战模式（房主不占座；重启恢复观战身份）
-	Drama      bool       `gorm:"default:false" json:"drama"`      // 剧本演绎模式：1 真人 + AI 导演扮演全场 NPC
+	Stories    string     `gorm:"type:text" json:"-"` // 说书人信息 JSON（玩家编号 → 消息列表；重启恢复"我的笔记"用）
 	Host       User       `gorm:"foreignKey:HostID" json:"-"`
 	Seats      []RoomSeat `gorm:"foreignKey:RoomID" json:"-"`
 }
@@ -113,47 +101,6 @@ type GameLog struct {
 
 // AutoMigrate 建表
 func AutoMigrate(db *gorm.DB) error {
-	return db.AutoMigrate(&User{}, &Room{}, &RoomSeat{}, &GameLog{}, &Friend{}, &DailyTask{})
+	return db.AutoMigrate(&User{}, &Room{}, &RoomSeat{}, &GameLog{}, &Friend{})
 }
 
-// TaskProgress 更新每日任务进度（对局/发言时调用）
-func TaskProgress(db *gorm.DB, uid uint, key string, delta, target int) {
-	if uid == 0 {
-		return
-	}
-	date := time.Now().Format("2006-01-02")
-	var t DailyTask
-	err := db.Where("user_id = ? AND date = ? AND task_key = ?", uid, date, key).First(&t).Error
-	if err != nil {
-		t = DailyTask{UserID: uid, Date: date, TaskKey: key}
-	}
-	if t.Done {
-		return
-	}
-	t.Progress += delta
-	if t.Progress >= target {
-		t.Progress = target
-		t.Done = true
-	}
-	if t.ID == 0 {
-		db.Create(&t)
-	} else {
-		db.Save(&t)
-	}
-}
-
-// GrantGameReward 对局结束金币结算与任务进度（胜利方多奖励）
-func GrantGameReward(db *gorm.DB, uid uint, won bool) {
-	if uid == 0 {
-		return
-	}
-	coins := 20
-	if won {
-		coins += 30
-	}
-	db.Model(&User{}).Where("id = ?", uid).Update("coins", gorm.Expr("coins + ?", coins))
-	TaskProgress(db, uid, "play", 1, 1)
-	if won {
-		TaskProgress(db, uid, "win", 1, 1)
-	}
-}

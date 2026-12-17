@@ -15,7 +15,7 @@ type StoryMsg struct {
 }
 
 // NightActionTimeout 真人夜晚行动等待超时（秒）
-const NightActionTimeout = 45
+const NightActionTimeout = 180
 
 // 选择方式标记（归档到对局日志 GameLog.Actions）
 const (
@@ -147,8 +147,8 @@ type VoteState struct {
 // VoteSeconds 投票倒计时时长（期间可反复切换投票/取消）
 const VoteSeconds = 20
 
-// DebateSeconds 提名后辩论时长
-const DebateSeconds = 20
+// DebateSeconds 提名后辩论时长（AI 生成辩护需要时间，给足 40 秒）
+const DebateSeconds = 40
 
 // NomCooldownSeconds 提名结束后的提名冷却时长（未处决时）
 const NomCooldownSeconds = 60
@@ -392,10 +392,13 @@ func (e *Engine) StepNight() map[string]any {
 			}
 		}
 		sort.Ints(aliveNums)
-		if len(deadNums) > 0 {
-			e.NotifyAll("第" + itoa(e.GD.Day+1) + "天天亮：昨晚死亡 " + joinNums(deadNums) + "。场上存活 " + itoa(len(aliveNums)) + " 人：" + joinNums(aliveNums))
-		} else {
-			e.NotifyAll("第" + itoa(e.GD.Day+1) + "天天亮：昨晚无人死亡。场上存活 " + itoa(len(aliveNums)) + " 人：" + joinNums(aliveNums))
+		// 第一天（首夜结束）不可能有人死亡，不播报；从第二天早晨开始播报
+		if e.GD.Day >= 1 {
+			if len(deadNums) > 0 {
+				e.NotifyAll("第" + itoa(e.GD.Day+1) + "天天亮：昨晚死亡 " + joinNums(deadNums) + "。场上存活 " + itoa(len(aliveNums)) + " 人：" + joinNums(aliveNums))
+			} else {
+				e.NotifyAll("第" + itoa(e.GD.Day+1) + "天天亮：昨晚无人死亡。场上存活 " + itoa(len(aliveNums)) + " 人：" + joinNums(aliveNums))
+			}
 		}
 		return map[string]any{"phase": "day", "dawn_dead": deadNums, "dawn_alive": aliveNums}
 	}

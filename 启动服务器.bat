@@ -12,6 +12,7 @@ start "BOTC-AI" cmd /c "cd /d %~dp0ai_service && start_ai.bat"
 
 echo [2/3] Starting Go server (8741) ...
 cd /d %~dp0botc_server
+set CGO_ENABLED=1
 if not exist botc-server.exe (
     echo       building botc-server.exe ...
     go build -o botc-server.exe .
@@ -32,4 +33,5 @@ echo.
 echo [done] Game: http://127.0.0.1:8741
 echo        Close the two service windows to stop.
 echo.
-pause
+timeout /t 2 /nobreak >nul
+exit /b 0

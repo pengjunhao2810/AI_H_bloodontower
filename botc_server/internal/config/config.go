@@ -18,7 +18,6 @@ type Config struct {
 	RoomCodeLength     int
 	AIChateIntervalSec int
 	HumanChoiceEnabled bool
-	Drama              bool // 剧本演绎模式：1 真人 + 1 AI 导演扮演全场 NPC，朝最戏剧性方向演绎
 }
 
 // C 全局配置实例

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sync"
 	"time"
 )
 
@@ -13,29 +12,6 @@ import (
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client
-	// dramaRooms：房间级玩法标记（创建房间后可在设置里开关）
-	mu         sync.Mutex
-	dramaRooms map[string]bool
-}
-
-// SetRoomDrama 标记/取消剧本演绎房间（开局时调用；房间销毁时清除）
-func (c *Client) SetRoomDrama(roomCode string, on bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.dramaRooms == nil {
-		c.dramaRooms = map[string]bool{}
-	}
-	if on {
-		c.dramaRooms[roomCode] = true
-	} else {
-		delete(c.dramaRooms, roomCode)
-	}
-}
-
-func (c *Client) dramaOf(roomCode string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.dramaRooms[roomCode]
 }
 
 // New 创建 AI 客户端
@@ -85,7 +61,6 @@ func (c *Client) Speak(req SpeakReq) (string, bool) {
 		"my_clues":      req.MyClues,
 		"llm_conf":      req.LLMConf,
 		"other_num":     req.OtherNum,
-		"drama":         c.dramaOf(req.RoomCode),
 	}
 	var resp struct {
 		Reply   string `json:"reply"`
@@ -95,6 +70,33 @@ func (c *Client) Speak(req SpeakReq) (string, bool) {
 		return "", false
 	}
 	return resp.Reply, resp.Reply != ""
+}
+
+// AskReq 赛后自由问答请求
+type AskReq struct {
+	RoomCode string
+	RoleName string
+	Number   int
+	Question string
+	LLMConf  string
+}
+
+// Ask 赛后自由问答：房主点击 AI 询问对局体验/疑问
+func (c *Client) Ask(req AskReq) (string, bool) {
+	payload := map[string]any{
+		"room_code": req.RoomCode,
+		"role_name": req.RoleName,
+		"number":    req.Number,
+		"question":  req.Question,
+		"llm_conf":  req.LLMConf,
+	}
+	var resp struct {
+		Answer string `json:"answer"`
+	}
+	if err := c.post("/api/ask", payload, &resp); err != nil {
+		return "", false
+	}
+	return resp.Answer, resp.Answer != ""
 }
 
 // SpeakWithEnd 同 Speak，额外返回私聊收尾标记
@@ -152,7 +154,6 @@ func (c *Client) decide(roomCode, roleName, ability string, aliveNums []int, sel
 		"self_num":   selfNum,
 		"my_clues":   clues,
 		"llm_conf":   llmConf,
-		"drama":      c.dramaOf(roomCode),
 	}
 	var resp struct {
 		Choice *int `json:"choice"`
@@ -231,7 +232,6 @@ func (c *Client) DecideVote(roomCode, roleName string, fromNum, targetNum int, a
 		"decision_type": "vote",
 		"vote_from":   fromNum,
 		"vote_target": targetNum,
-		"drama":       c.dramaOf(roomCode),
 	}
 	var resp struct {
 		VoteYes bool `json:"vote_yes"`

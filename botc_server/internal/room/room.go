@@ -17,6 +17,14 @@ import (
 
 // Room 房间 Actor：所有状态修改都通过 events channel 串执
 // Room 房间 Actor
+// StoryLogItem 说书人记录的全局有序条目（带天数与时间戳，供前端按时间还原）
+type StoryLogItem struct {
+	Number  int    `json:"number"`
+	Day     int    `json:"day"`
+	Ts      int64  `json:"ts"`
+	Content string `json:"content"`
+}
+
 type Room struct {
 	Code       string
 	HostID     uint
@@ -36,6 +44,7 @@ type Room struct {
 	privateSilence  map[int]map[int]bool // 私聊沉默权：AI 自然收尾后不再回复该会话
 	privateTalked   map[string]bool      // 当天已聊过的一对玩家："a-b"（防止无限重开会话）
 	stories         map[int][]string     // 玩家编号 → 说书人消息
+	storyLog        []StoryLogItem       // 全局有序日志（按时间，供前端记录，避免时间错位）
 	startedAt       time.Time
 
 	events           chan Event
@@ -43,19 +52,21 @@ type Room struct {
 	mgr              *Manager
 	msgSeq           uint64
 	lastHumanTrigger time.Time
-	abandonedAt      time.Time // 最后一个真人离线的时刻（空置清理用）
-	aiBusy           bool      // AI 发言请求在途标记（防止并发与堆积）
-	WatchMode        bool      // 电子斗蛐蛐观战模式：房主不占座位，上帝视角看全部私聊/技能/角色
-	Drama            bool      // 剧本演绎模式：1 真人 + AI 导演扮演全场 NPC，朝最戏剧性方向演绎
-	lastAutoPhase    string    // 斗蛐蛐自动推进：上次记录的阶段
-	phaseEnteredAt   time.Time // 斗蛐蛐自动推进：进入当前阶段的时刻
-	speakCounts      map[int]int // AI 发言次数计数（防车轱辘刷屏：每阶段每人最多 3 次公聊）
-	speakCountsPhase string      // 发言计数对应的阶段
-	speakTurn        int         // 公聊轮转指针：轮流给每个 AI 发言机会（轮到后由 AI 自己决定说话或沉默）
+	abandonedAt      time.Time    // 最后一个真人离线的时刻（空置清理用）
+	aiBusy           bool         // AI 发言请求在途标记（防止并发与堆积）
+	WatchMode        bool         // 电子斗蛐蛐观战模式：房主不占座位，上帝视角看全部私聊/技能/角色
+	lastAutoPhase    string       // 斗蛐蛐自动推进：上次记录的阶段
+	phaseEnteredAt   time.Time    // 斗蛐蛐自动推进：进入当前阶段的时刻
+	nomIdleAt        int64        // 提名阶段无人提名的等待截止（20 秒）
+	nightAt          int64        // 无人提名后的天黑倒计时截止（10 秒）
+	speakCounts      map[int]int  // AI 发言次数计数（防车轱辘刷屏：每阶段每人最多 3 次公聊）
+	speakCountsPhase string       // 发言计数对应的阶段
+	speakTurn        int          // 公聊轮转指针：轮流给每个 AI 发言机会（轮到后由 AI 自己决定说话或沉默）
 	debateSpoken     map[int]bool // 辩论期已发言的 AI（每个提名轮次重置）
 
 	// 对局质量统计（源自王伟对抗性测试指标：身份隐藏度/逻辑连贯性/策略有效性）
 	executedLog []execRecord // 处决历史（对局结束统计处决命中率）
+	lastPersist string       // 上次落盘的 game_data 快照（避免每 5 秒重复写库）
 }
 
 // execRecord 一次生效处决（真正导致玩家死亡）
@@ -67,7 +78,7 @@ type execRecord struct {
 	Cause  string `json:"cause"`  // execute/saint/virgin/slayer
 }
 
-// PrivateMsg 私聊消息（仅收发双方，GameLog 归档?
+// PrivateMsg 私聊消息（仅收发双方，GameLog 归档用）
 type PrivateMsg struct {
 	From    int       `json:"from"`
 	To      int       `json:"to"`
@@ -88,7 +99,7 @@ var BalancedBoards = [][]string{
 	{"imp", "spy", "saint", "chef", "empath", "mayor", "virgin", "slayer"},
 }
 
-// Post 投事件（非阻塞，?HTTP/WS 层调甼
+// Post 投事件（非阻塞，供 HTTP/WS 层调用）
 func (r *Room) Post(ev Event) {
 	select {
 	case r.events <- ev:
@@ -103,7 +114,7 @@ func (r *Room) Post(ev Event) {
 	}
 }
 
-// Run 房间主循玼事件处理 + AI 发言定时?
+// Run 房间主循环：事件处理 + AI 发言定时器
 func (r *Room) Run() {
 	defer func() {
 		if err := recover(); err != nil {
@@ -113,7 +124,7 @@ func (r *Room) Run() {
 	}()
 	aiTicker := time.NewTicker(time.Duration(config.C.AIChateIntervalSec) * time.Second)
 	defer aiTicker.Stop()
-	// 1 ?ticker：查挂起的真人夜晚行动昐超时
+	// 1 秒 ticker：检查挂起的真人夜晚行动的超时
 	timeoutTicker := time.NewTicker(time.Second)
 	defer timeoutTicker.Stop()
 	// 夜晚臊推进 ticker：每 2 秒自动执行一晚骤（挂起时暂停）
@@ -132,6 +143,7 @@ func (r *Room) Run() {
 			r.checkPendingTimeout()
 			r.checkVoteTimeout()
 			r.checkPrivateChatTimeout()
+			r.checkNominationIdle()
 		case <-nightTicker.C:
 			r.autoNightAdvance()
 		case <-persistTicker.C:
@@ -152,11 +164,16 @@ func (r *Room) persistGame() {
 	if err != nil {
 		return
 	}
+	snap := string(b)
+	if snap == r.lastPersist {
+		return // 状态没变化：跳过写库（SQLite 每房每 5 秒空写会放大 IO）
+	}
+	r.lastPersist = snap
 	r.mgr.DB.Model(&model.Room{}).Where("room_code = ?", r.Code).
-		Updates(map[string]any{"game_data": string(b), "status": "playing"})
+		Updates(map[string]any{"game_data": snap, "status": "playing"})
 }
 
-// autoNightAdvance 夜晚臊推进：每步一色劼到达白天后自动进入聊阶段；真人挂起时暂?
+// autoNightAdvance 夜晚自动推进：每步一次校验，到达白天后自动进入公聊阶段；真人挂起时暂停
 func (r *Room) autoNightAdvance() {
 	if r.Status != "playing" || r.game == nil || r.game.Phase != "night" {
 		if r.Status == "playing" && r.game != nil && r.game.Phase == "day" {
@@ -172,7 +189,7 @@ func (r *Room) autoNightAdvance() {
 		return
 	}
 	if r.game.PendingChoice != nil {
-		return // 真人选择挂起丼暂停臊推进（由提交/超时恢?
+		return // 真人选择挂起时暂停自动推进（由提交/超时恢复）
 	}
 	result := r.eng.AdvancePhase()
 	r.drainStories()
@@ -184,19 +201,7 @@ func (r *Room) autoNightAdvance() {
 		return
 	}
 	if result["phase"] == "day" {
-		// 天亮播报：公开进公聊时间轴（谁死了、存活几人）；首夜过后不公示（恶魔首夜不行动，无人会死）
-		if r.game.Day >= 1 {
-			if dead, ok := result["dawn_dead"].([]int); ok {
-				alive, _ := result["dawn_alive"].([]int)
-				if len(dead) > 0 {
-					r.pubSystem("🌅 第" + itoa(r.game.Day+1) + "天天亮：昨晚死亡 " + joinInts(dead) +
-						"。场上存活 " + itoa(len(alive)) + " 人：" + joinInts(alive))
-				} else {
-					r.pubSystem("🌅 第" + itoa(r.game.Day+1) + "天天亮：昨晚无人死亡。场上存活 " +
-						itoa(len(alive)) + " 人：" + joinInts(alive))
-				}
-			}
-		}
+		// 天亮播报不再进公聊：死亡/存活信息由说书人单独发到每位玩家的「我的笔记」
 		if win := r.eng.CheckWin(); win != "" {
 			r.finishGame(win)
 			return
@@ -209,8 +214,8 @@ func (r *Room) autoNightAdvance() {
 	r.broadcast("game.state", r.gameSnapshot())
 }
 
-// broadcastPending 挂起通知定向推：叏给需要操作的真人玩（止全广播?// broadcastPending 挂起通知：定向推送有系统提示（仅目标玩家可见，其余玩收不到）
-// 幂等：同丌起任务只下发次提示卡片（TipSent 标?
+// broadcastPending 挂起通知：定向推送系统提示（仅目标玩家可见，其余玩家收不到）
+// 幂等：同一批挂起任务只下发一次提示卡片（TipSent 标记）
 func (r *Room) broadcastPending(result map[string]any) {
 	pc := r.game.PendingChoice
 	if pc == nil || pc.TipSent {
@@ -228,6 +233,7 @@ func (r *Room) broadcastPending(result map[string]any) {
 			"role_name":     result["role_name"],
 			"valid_targets": result["valid_targets"],
 			"max_targets":   result["max_targets"],
+			"skill":         result["skill"],
 			"deadline":      result["deadline"],
 			"step":          result["step"],
 			"total":         result["total"],
@@ -238,6 +244,33 @@ func (r *Room) broadcastPending(result map[string]any) {
 
 func (r *Room) broadcast(event string, data any) {
 	r.mgr.Hub.BroadcastToRoom(r.Code, event, data)
+	if event == "game.state" {
+		r.sendSelfInfo()
+	}
+}
+
+// sendSelfInfo 把自己的角色/阵营单独发给本人（快照脱敏靠这个恢复"我是谁"）
+func (r *Room) sendSelfInfo() {
+	if r.game == nil || r.WatchMode {
+		return
+	}
+	for _, p := range r.game.Players {
+		if p.UserID == 0 {
+			continue
+		}
+		r.mgr.Hub.SendToUser(p.UserID, "game.self", map[string]any{
+			"number":           p.Number,
+			"role":             p.Role,
+			"role_name":        p.RoleName,
+			"team":             p.Team,
+			"fake_role":        p.FakeRole,
+			"drunk":            p.Drunk,
+			"info_minion_nums": p.InfoMinionNums,
+			"info_demon_num":   p.InfoDemonNum,
+			"info_not_in_play": p.InfoNotInPlay,
+			"info_clues":       p.InfoClues,
+		})
+	}
 }
 
 // addSystemMsg 系统消息
@@ -287,14 +320,14 @@ func (r *Room) handle(ev Event) {
 		r.onChat(ev, reply)
 	case "ready":
 		r.onReady(ev, reply)
+	case "swap_seat":
+		r.onSwapSeat(ev, reply)
 	case "add_ai":
 		r.onAddAI(ev, reply)
 	case "remove_ai":
 		r.onRemoveAI(ev, reply)
 	case "set_seats":
 		r.onSetSeats(ev, reply)
-	case "set_drama":
-		r.onSetDrama(ev, reply)
 	case "start":
 		r.onStart(ev, reply)
 	case "leave":
@@ -379,7 +412,7 @@ func (r *Room) freeSeat() int {
 	return -1
 }
 
-// syncSeatsDB 座位变化同?DB（断线恢复镜像）
+// syncSeatsDB 座位变化同步到 DB（断线恢复镜像）
 func (r *Room) syncSeatsDB() {
 	var rec model.Room
 	if r.mgr.DB.Where("room_code = ?", r.Code).First(&rec).Error != nil {
@@ -408,7 +441,7 @@ func (r *Room) onJoin(ev Event, reply func(bool, string, map[string]any)) {
 		payload := map[string]any{"state": r.stateSnapshot(), "seat": 0, "spectator": true, "watch_mode": true}
 		if r.Status == "playing" && r.game != nil {
 			payload["game"] = r.gameSnapshot()
-			payload["stories"] = r.stories
+			payload["stories"] = r.storyLog
 			payload["private_msgs"] = r.privMsgs
 		}
 		reply(true, "", payload)
@@ -426,8 +459,8 @@ func (r *Room) onJoin(ev Event, reply func(bool, string, map[string]any)) {
 		reply(true, "", payload)
 		return
 	}
-	// 同一用户禁同时处于多个房间?	// - 在其他房间且在线（在玩）→ 拒绝，需先
-	// - 在其他房间但已线（关闭页面/斺残留）→ 清理旧座位后允加入新房?	// - 对局业离线玩袧出后，其帽?AI 接（防止卡?
+	// 同一用户禁止同时处于多个房间
+	// - 在其他房间且在线（在玩）→ 拒绝，需先离开；在其他房间但已离线 → 清理旧座位后允许加入新房；对局结束、离线玩家退出后，其位置由 AI 接替
 	for code2, r2 := range r.mgr.RoomsSnapshot() {
 		if code2 == r.Code {
 			continue
@@ -449,7 +482,7 @@ func (r *Room) onJoin(ev Event, reply func(bool, string, map[string]any)) {
 			r2.broadcast("room.state", r2.stateSnapshot())
 		}
 	}
-	// DB 兜底：删除用户在当前房间之外的残留座位（含孤儿座位—历史脏数据?
+	// DB 兜底：删除用户在当前房间之外的残留座位（含孤儿座位—历史脏数据）
 	r.mgr.DB.Model(&model.RoomSeat{}).
 		Where("user_id = ? AND room_id NOT IN (SELECT id FROM rooms WHERE room_code = ?)", ev.UserID, r.Code).
 		Delete(&model.RoomSeat{})
@@ -507,7 +540,7 @@ func (r *Room) onLeave(ev Event, reply func(bool, string, map[string]any)) {
 	delete(r.seats, s.Number)
 	r.syncSeatsDB()
 	if ev.UserID == r.HostID {
-		// 房主轧或解?
+		// 房主解散或离开
 		next := r.nextHuman()
 		if next != nil {
 			r.HostID = next.UserID
@@ -537,12 +570,12 @@ func (r *Room) markAbandonedIfEmpty() {
 		r.abandonedAt = time.Now()
 	}
 	if r.Status == "waiting" {
-		// 等待房间空置：立即销?
+		// 等待房间空置：立即销毁
 		r.mgr.Delete(r.Code)
 	}
 }
 
-// checkAbandoned 空置清理：房间有真人线超?
+// checkAbandoned 空置清理：房间无真人超过 N 秒即销毁
 func (r *Room) checkAbandoned() {
 	if r.Status != "playing" || r.game == nil || r.abandonedAt.IsZero() {
 		return
@@ -553,7 +586,7 @@ func (r *Room) checkAbandoned() {
 	r.resetToWaiting()
 }
 
-// resetToWaiting 对局复位：清空游戏状态回到等待房间（座位保留?
+// resetToWaiting 对局复位：清空游戏状态回到等待房间（座位保留）
 func (r *Room) resetToWaiting() {
 	r.Status = "waiting"
 	r.game = nil
@@ -562,33 +595,34 @@ func (r *Room) resetToWaiting() {
 	r.privMsgs = nil
 	r.executedLog = nil
 	r.stories = make(map[int][]string)
+	r.storyLog = nil
 	r.abandonedAt = time.Time{}
 	r.mgr.DB.Model(&model.Room{}).Where("room_code = ?", r.Code).
-		Updates(map[string]any{"status": "waiting", "game_data": ""})
+		Updates(map[string]any{"status": "waiting", "game_data": "", "stories": ""})
 	for _, s := range r.seats {
 		s.IsReady = s.IsAI
 	}
-	r.addSystemMsg("有玩家已离线，臊复位")
+	r.addSystemMsg("有玩家已离线，房间已复位")
 	r.broadcast("room.ended", map[string]any{"reason": "abandoned"})
 	r.broadcast("room.state", r.stateSnapshot())
-	// 复位后仍无真??立即毁（此前复位房间永远滞留为等待房间，堆积?恢 29 中待房??
+	// 复位后仍无真人则立即销毁（此前复位房间永远滞留为等待房间，堆积了 29 个等待房间）
 	r.abandonedAt = time.Now()
 	r.markAbandonedIfEmpty()
 }
 
-// onKick 房主踢出等待房间业真人玩（丸司?
+// onKick 房主踢出等待房间里的真人玩家（仅房主可操作）
 func (r *Room) onKick(ev Event, reply func(bool, string, map[string]any)) {
 	if ev.UserID != r.HostID {
-		reply(false, "叜房主能踢", nil)
+		reply(false, "只有房主能踢人", nil)
 		return
 	}
 	if r.Status != "waiting" {
-		reply(false, "对局丸能踢", nil)
+		reply(false, "对局中不能踢人", nil)
 		return
 	}
 	targetUID, _ := ev.Data["user_id"].(float64)
 	if uint(targetUID) == 0 || uint(targetUID) == r.HostID {
-		reply(false, "盠无效", nil)
+		reply(false, "玩家无效", nil)
 		return
 	}
 	for num, s := range r.seats {
@@ -602,7 +636,7 @@ func (r *Room) onKick(ev Event, reply func(bool, string, map[string]any)) {
 			return
 		}
 	}
-	reply(false, "盠不在房间", nil)
+	reply(false, "玩家不在房间", nil)
 }
 
 func (r *Room) nextHuman() *Seat {
@@ -660,7 +694,7 @@ func (r *Room) onReady(ev Event, reply func(bool, string, map[string]any)) {
 
 func (r *Room) onAddAI(ev Event, reply func(bool, string, map[string]any)) {
 	if ev.UserID != r.HostID || r.Status != "waiting" {
-		reply(false, "叜房主能添?AI", nil)
+		reply(false, "只有房主能添加 AI", nil)
 		return
 	}
 	seat := r.freeSeat()
@@ -672,7 +706,7 @@ func (r *Room) onAddAI(ev Event, reply func(bool, string, map[string]any)) {
 	if aiType != "api" {
 		aiType = "local"
 	}
-	// 大模?AI：携带手动输入的 API 配置（key/服务地址/模型名）
+	// 大模型 AI：携带手动输入的 API 配置（key/服务地址/模型名）
 	llmJSON, _ := ev.Data["llm_config"].(string)
 	if aiType == "api" && llmJSON == "" {
 		cfg := map[string]string{
@@ -680,10 +714,12 @@ func (r *Room) onAddAI(ev Event, reply func(bool, string, map[string]any)) {
 			"base_url": strOr(ev.Data["base_url"]),
 			"model":    strOr(ev.Data["model"]),
 		}
-		// Ollama 本地模型（127.0.0.1:11434）允许无 Key；其他服务商必须填 Key
-
-		if cfg["api_key"] == "" && !strings.Contains(cfg["base_url"], "11434") {
-			reply(false, "请填?API Key（或选择无需 Key 的本地模型）", nil)
+		// 本地推理服务（Ollama / llama.cpp / LM Studio 等）允许无 Key；公网服务商必须填 Key
+		base := cfg["base_url"]
+		isLocal := strings.Contains(base, "127.0.0.1") || strings.Contains(base, "localhost") ||
+			strings.Contains(base, "0.0.0.0") || strings.Contains(base, "11434")
+		if cfg["api_key"] == "" && !isLocal {
+			reply(false, "请填写 API Key（或使用本地模型服务）", nil)
 			return
 		}
 		if b, err := json.Marshal(cfg); err == nil {
@@ -703,9 +739,40 @@ func (r *Room) onAddAI(ev Event, reply func(bool, string, map[string]any)) {
 	reply(true, "", nil)
 }
 
+// onSwapSeat 房主调换两个座位的玩家/AI（等待阶段）
+func (r *Room) onSwapSeat(ev Event, reply func(bool, string, map[string]any)) {
+	if ev.UserID != r.HostID || r.Status != "waiting" {
+		reply(false, "只有房主能调换座位", nil)
+		return
+	}
+	from := toInt(ev.Data["from"])
+	to := toInt(ev.Data["to"])
+	if from == to {
+		reply(false, "两个座位相同", nil)
+		return
+	}
+	a := r.seats[from]
+	b := r.seats[to]
+	if a == nil || b == nil {
+		reply(false, "座位不存在", nil)
+		return
+	}
+	// 交换座位上的玩家信息（保留座位编号 Number）
+	a.Username, b.Username = b.Username, a.Username
+	a.UserID, b.UserID = b.UserID, a.UserID
+	a.IsAI, b.IsAI = b.IsAI, a.IsAI
+	a.AIType, b.AIType = b.AIType, a.AIType
+	a.LLMConfig, b.LLMConfig = b.LLMConfig, a.LLMConfig
+	a.IsReady, b.IsReady = b.IsReady, a.IsReady
+	a.IsOnline, b.IsOnline = b.IsOnline, a.IsOnline
+	r.syncSeatsDB()
+	r.broadcast("room.state", r.stateSnapshot())
+	reply(true, "", nil)
+}
+
 func (r *Room) onRemoveAI(ev Event, reply func(bool, string, map[string]any)) {
 	if ev.UserID != r.HostID {
-		reply(false, "叜房主能移?AI", nil)
+		reply(false, "只有房主能移除 AI", nil)
 		return
 	}
 	seatN, _ := ev.Data["seat"].(float64)
@@ -722,7 +789,7 @@ func (r *Room) onRemoveAI(ev Event, reply func(bool, string, map[string]any)) {
 
 func (r *Room) onSetSeats(ev Event, reply func(bool, string, map[string]any)) {
 	if ev.UserID != r.HostID || r.Status != "waiting" {
-		reply(false, "叜房主能罺", nil)
+		reply(false, "只有房主能操作", nil)
 		return
 	}
 	max, _ := ev.Data["max_players"].(float64)
@@ -739,58 +806,13 @@ func (r *Room) onSetSeats(ev Event, reply func(bool, string, map[string]any)) {
 	reply(true, "", map[string]any{"max_players": m})
 }
 
-// onSetDrama 房主在等待阶段切换剧本演绎模式（创建房间后可在设置里随时开关）
-// 电子斗蛐蛐（纯 AI 观战，无真人主角）不支持剧本演绎
-func (r *Room) onSetDrama(ev Event, reply func(bool, string, map[string]any)) {
-	if ev.UserID != r.HostID || r.Status != "waiting" {
-		reply(false, "仅房主可在等待阶段切换", nil)
-		return
-	}
-	if r.WatchMode {
-		reply(false, "电子斗蛐蛐不支持剧本演绎模式", nil)
-		return
-	}
-	on, _ := ev.Data["on"].(bool)
-	r.Drama = on
-	r.mgr.DB.Model(&model.Room{}).Where("room_code = ?", r.Code).Update("drama", on)
-	// 同步 AI 客户端的 drama 房间标记（否则关闭后重开对局仍走导演大脑）
-	r.mgr.AI.SetRoomDrama(r.Code, on)
-	r.broadcast("room.state", r.stateSnapshot())
-	reply(true, "", map[string]any{"drama": r.Drama})
-}
-
-// unifyAllLLM 剧本演绎模式：统一房间内所有 AI 座位的大模型配置
-// （导演大脑扮演全场 NPC，所有 NPC 请求走同一最强模型）
-func (r *Room) unifyAllLLM() {
-	if r.game == nil {
-		return
-	}
-	conf := ""
-	for _, p := range r.game.Players {
-		if p.IsAI && p.AIType == "api" && p.LLMConf != "" {
-			conf = p.LLMConf
-			break
-		}
-	}
-	if conf == "" {
-		return
-	}
-	for _, p := range r.game.Players {
-		if p.IsAI && p.AIType == "api" {
-			p.LLMConf = conf
-			p.AIModel = ModelFromLLMConfig(conf)
-		}
-	}
-	log.Printf("[drama] room=%s 统一导演大脑 LLM: %s", r.Code, ModelFromLLMConfig(conf))
-}
-
 // ==============================
 //
 // ==============================
 
 func (r *Room) onStart(ev Event, reply func(bool, string, map[string]any)) {
 	if ev.UserID != r.HostID {
-		reply(false, "叜房主能开始游", nil)
+		reply(false, "只有房主能开始游戏", nil)
 		return
 	}
 	if r.Status != "waiting" {
@@ -798,15 +820,15 @@ func (r *Room) onStart(ev Event, reply func(bool, string, map[string]any)) {
 		return
 	}
 	if r.playerCount() < config.C.MinPlayersPerRoom {
-		reply(false, "至少?"+itoa(config.C.MinPlayersPerRoom)+" 名玩", nil)
+		reply(false, "至少 "+itoa(config.C.MinPlayersPerRoom)+" 名玩家", nil)
 		return
 	}
 	if r.playerCount() > 12 {
-		reply(false, "暗流涌动剧本多支?12 名玩家（13-15 人局旅者机制）", nil)
+		reply(false, "暗流涌动剧本最多支持 12 名玩家（13-15 人局需旅者机制）", nil)
 		return
 	}
 	if !r.allReady() {
-		reply(false, "还有玩朇", nil)
+		reply(false, "还有真人玩家未准备，等他们点「准备」后再开始", nil)
 		return
 	}
 
@@ -858,18 +880,11 @@ func (r *Room) onStart(ev Event, reply func(bool, string, map[string]any)) {
 	r.eng.AI = r.mgr.AI
 	r.eng.HumanChoice = config.C.HumanChoiceEnabled
 	r.game = gd
-	// 私聊状初始化（防 nil map panic：前后绻码路径在 enterPrivateChat 前闼崩溃?
+	// 私聊状态初始化（防 nil map panic：前后端代码路径在 enterPrivateChat 前可能崩溃）
 	r.privateInvites = map[int]int{}
 	r.privateSessions = map[int]map[int]bool{}
+	r.stories = make(map[int][]string) // 新一局：清空上一局的说书人信息
 	r.eng.StartGame()
-	// 剧本演绎模式：注册 drama 房间，并统一所有 AI 座位的 LLM 配置（导演大脑扮演全场 NPC）
-	if r.Drama {
-		r.mgr.AI.SetRoomDrama(r.Code, true)
-		r.unifyAllLLM()
-	} else {
-		// 非剧本房间：确保 drama 标记清除（房主上一局开启后关闭的残留）
-		r.mgr.AI.SetRoomDrama(r.Code, false)
-	}
 	r.drainStories()
 
 	r.pubMsgs = nil
@@ -897,12 +912,18 @@ func (r *Room) drainStories() {
 		// 斗蛐蛐观战：推技能与查验结果；身份发放/角色说明类消息不推（左侧列表已能看到角色）
 		if r.WatchMode && !strings.Contains(msg.Content, "你的身份是") &&
 			!strings.Contains(msg.Content, "你的角色") && !strings.Contains(msg.Content, "天亮了") {
+			item := StoryLogItem{Number: msg.PlayerNumber, Day: r.game.Day, Ts: time.Now().UnixNano(), Content: msg.Content}
+			r.storyLog = append(r.storyLog, item)
 			r.mgr.Hub.SendToUser(r.HostID, "game.watch_story", map[string]any{
-				"number": msg.PlayerNumber, "content": msg.Content,
+				"number": item.Number, "content": item.Content, "day": item.Day, "ts": item.Ts,
 			})
 		}
 	}
 	r.eng.GD.StorytellerMsgs = nil
+	// 说书人信息落库：服务重启/断线重连后「我的笔记」里的说书人信息不丢
+	if raw, err := json.Marshal(r.stories); err == nil {
+		r.mgr.DB.Model(&model.Room{}).Where("room_code = ?", r.Code).Update("stories", string(raw))
+	}
 }
 
 func (r *Room) userOfNumber(num int) uint {
@@ -927,10 +948,14 @@ func (r *Room) pubSystem(content string) {
 		r.pubMsgs = r.pubMsgs[len(r.pubMsgs)-500:]
 	}
 	r.broadcast("game.message", msg)
-	// 斗蛐蛐观战：公共事件（提名/投票/处决）也进说书人记录；天亮死亡播报不进
-	if r.WatchMode && !strings.Contains(content, "天天亮") {
+	// 斗蛐蛐观战：公共事件（提名/投票/处决）也进说书人记录；天亮/死亡播报不进（避免刷屏）
+	if r.WatchMode && !strings.Contains(content, "天亮") {
+		// 持久化到公共记录（编号 0），刷新/重连后仍可见提名/投票结果
+		r.stories[0] = append(r.stories[0], content)
+		item := StoryLogItem{Number: 0, Day: r.game.Day, Ts: time.Now().UnixNano(), Content: content}
+		r.storyLog = append(r.storyLog, item)
 		r.mgr.Hub.SendToUser(r.HostID, "game.watch_story", map[string]any{
-			"number": 0, "content": content,
+			"number": 0, "content": content, "day": item.Day, "ts": item.Ts,
 		})
 	}
 }
@@ -940,7 +965,7 @@ func (r *Room) pubSystem(content string) {
 
 func (r *Room) onGameChat(ev Event, reply func(bool, string, map[string]any)) {
 	if r.Status != "playing" {
-		reply(false, "对局朼", nil)
+		reply(false, "对局已结束", nil)
 		return
 	}
 	content, _ := ev.Data["content"].(string)
@@ -954,7 +979,7 @@ func (r *Room) onGameChat(ev Event, reply func(bool, string, map[string]any)) {
 		return
 	}
 	num := r.game.Players[itoa(seat.Number)].Number
-	// 黑禁言：黑夜阶段只允系统夜间卡片，普通聊天一律拒?
+	// 黑夜禁言：黑夜阶段只允许系统夜间卡片，普通聊天一律拒绝
 	if r.game.Phase == "night" {
 		reply(false, "黑不能发言，等待天亮", nil)
 		return
@@ -962,7 +987,7 @@ func (r *Room) onGameChat(ev Event, reply func(bool, string, map[string]any)) {
 	// 提名辩规则：投票进行中仅提名和袏名可以在允发言
 	if r.game.Phase == "nomination" && r.game.ActiveVote != nil {
 		if num != r.game.ActiveVote.FromNumber && num != r.game.ActiveVote.TargetNumber {
-			reply(false, "辩丼仅提名和袏名可以发", nil)
+			reply(false, "辩论中仅提名者和被提名者可以发言", nil)
 			return
 		}
 	}
@@ -976,11 +1001,7 @@ func (r *Room) onGameChat(ev Event, reply func(bool, string, map[string]any)) {
 		r.pubMsgs = r.pubMsgs[len(r.pubMsgs)-500:]
 	}
 	r.broadcast("game.message", msg)
-	// 每日任务：对局中发言进度
-	if !seat.IsAI {
-		model.TaskProgress(r.mgr.DB, ev.UserID, "chat", 1, 5)
-	}
-	// 真人发言后触?AI 即时回应（冷却期内跳过）
+	// 真人发言后触发 AI 即时回应（冷却期内跳过）
 	if !seat.IsAI && time.Since(r.lastHumanTrigger) > aiReplyCooldown {
 		r.lastHumanTrigger = time.Now()
 		r.aiAutoChat()
@@ -990,16 +1011,16 @@ func (r *Room) onGameChat(ev Event, reply func(bool, string, map[string]any)) {
 
 func (r *Room) onNextPhase(ev Event, reply func(bool, string, map[string]any)) {
 	if r.Status != "playing" {
-		reply(false, "对局朼", nil)
+		reply(false, "对局已结束", nil)
 		return
 	}
 	if ev.UserID != r.HostID {
-		reply(false, "叜房主能控制流", nil)
+		reply(false, "只有房主能控制流程", nil)
 		return
 	}
-	// 真人主动选择挂起丼拒绝推进（等待提交或超时兜底?
+	// 真人主动选择挂起时拒绝推进（等待提交或超时兜底）
 	if r.game.PendingChoice != nil {
-		reply(false, "等待玩选择盠丼稍后再试", nil)
+		reply(false, "等待玩家选择，请稍后再试", nil)
 		return
 	}
 	result := r.eng.AdvancePhase()
@@ -1009,7 +1030,7 @@ func (r *Room) onNextPhase(ev Event, reply func(bool, string, map[string]any)) {
 		r.mgr.AI.SessionPhase(r.Code, ph)
 	}
 
-	// 挂起：定向推送给挂起玩（止房间全广播? 相位/必广播
+	// 挂起：定向推送给挂起的玩家（不做房间全广播），相位仍需广播
 	if result["waiting"] == true {
 		r.broadcastPending(result)
 		r.broadcast("game.phase", result)
@@ -1025,7 +1046,7 @@ func (r *Room) onNextPhase(ev Event, reply func(bool, string, map[string]any)) {
 			return
 		}
 	}
-	// 进入私聊阶：必须走 enterPrivateChat（清空邀?会话并广撼
+	// 进入私聊阶段：必须走 enterPrivateChat（清空邀请、会话并广播）
 	if result["phase"] == "private_chat" {
 		r.enterPrivateChat()
 		reply(true, "", result)
@@ -1036,12 +1057,12 @@ func (r *Room) onNextPhase(ev Event, reply func(bool, string, map[string]any)) {
 	reply(true, "", result)
 }
 
-// onSubmitChoice 真人提交夜间盠选择（用挂起框架?
+// onSubmitChoice 真人提交夜间行动选择（使用挂起框架）
 //
-// 数据传参协（前??后）：
+// 数据传参协议（前后端对齐）：
 //
 //	{"event": "game.submit_choice",
-//	 "data": {"room_code": "ABC123", "targets": [2, 4]},  // targets = 选中的玩家匿名编?
+	//	 "data": {"room_code": "ABC123", "targets": [2, 4]},  // targets = 选中的玩家匿名编号
 //	 "id": 42}
 //
 // 通过后：执行技能 → 销毁挂起 → 夜晚步骤 +1 → 夜晚自动推进恢复
@@ -1066,7 +1087,7 @@ func (r *Room) onSubmitChoice(ev Event, reply func(bool, string, map[string]any)
 		reply(false, "不是你的操作", nil)
 		return
 	}
-	// 超时校验：已取消（自动代选停用后，玩家随时可以提交择?
+	// 超时校验：已取消（自动代选停用后，玩家随时可以提交选择）
 	// if time.Now().Unix() > pc.Deadline {
 	// 	reply(false, "操作已超时，系统已自动择", nil)
 	// 	return
@@ -1081,7 +1102,7 @@ func (r *Room) onSubmitChoice(ev Event, reply func(bool, string, map[string]any)
 		}
 	}
 	if len(targets) == 0 {
-		reply(false, "请择盠", nil)
+		reply(false, "请选择玩家", nil)
 		return
 	}
 	need := r.eng.ChoiceCount(pc.RoleKey)
@@ -1095,12 +1116,12 @@ func (r *Room) onSubmitChoice(ev Event, reply func(bool, string, map[string]any)
 	}
 	for _, n := range targets {
 		if !legal[n] {
-			reply(false, "盠不在合法列表", nil)
+			reply(false, "玩家不在合法列表", nil)
 			return
 		}
 		p := r.game.Players[pidOfNum(r.game, n)]
 		if p == nil || !p.Alive {
-			reply(false, "盠无效", nil)
+			reply(false, "玩家无效", nil)
 			return
 		}
 	}
@@ -1138,6 +1159,9 @@ func (r *Room) onAINominate(ev Event) {
 		}
 		return
 	}
+	// 有人提名：取消"无人提名→天黑"的等待与倒计时
+	r.nomIdleAt = 0
+	r.nightAt = 0
 	// 猎手开枪特判：引擎已执行射击（射偏/命中），播报开枪结果，不走正常提名流程
 	if sp, _ := result["special"].(string); sp == "slayer" {
 		if result["game_over"] == true {
@@ -1170,10 +1194,11 @@ func (r *Room) onAINominate(ev Event) {
 		}
 		return
 	}
-	// 提名成功：发提名理由（公聊）
-	if reason != "" {
+	// 先播提名事件，再发 AI 的提名理由（顺序：⚔️ 提名了 → 完整理由）
+	r.pubSystem("📢 #" + itoa(p.Number) + " 提名了 #" + itoa(target))
+	if rs := strings.TrimSpace(reason); rs != "" {
 		r.msgSeq++
-		msg := GameMsg{ID: r.msgSeq, Number: p.Number, Username: p.Username, Content: reason, AIModel: p.AIModel, At: time.Now()}
+		msg := GameMsg{ID: r.msgSeq, Number: p.Number, Username: p.Username, Content: rs, AIModel: p.AIModel, At: time.Now()}
 		r.pubMsgs = append(r.pubMsgs, msg)
 		if !r.WatchMode && len(r.pubMsgs) > 500 {
 			r.pubMsgs = r.pubMsgs[len(r.pubMsgs)-500:]
@@ -1181,7 +1206,6 @@ func (r *Room) onAINominate(ev Event) {
 		r.broadcast("game.message", msg)
 	}
 	r.debateSpoken = nil // 新提名轮次：重置辩论发言记录
-	r.pubSystem("📢 #" + itoa(p.Number) + " 提名了 #" + itoa(target))
 	r.broadcast("game.nominate", result)
 	r.broadcast("game.state", r.gameSnapshot())
 }
@@ -1276,10 +1300,10 @@ func (r *Room) onAIPrivateSay(ev Event) {
 					Phase:     "private_chat",
 					Day:       r.game.Day,
 					AliveNums: aliveSnap, TotalPlayers: totalSnap,
-					Context:   ctx,
-					MyClues:   clues,
-					LLMConf:   aiConf,
-					OtherNum:  askerNum,
+					Context:  ctx,
+					MyClues:  clues,
+					LLMConf:  aiConf,
+					OtherNum: askerNum,
 				})
 				if !ok || reply == "" {
 					return
@@ -1295,7 +1319,7 @@ func (r *Room) onAIPrivateSay(ev Event) {
 			// 聊满上限：结束该会话（退出私聊，双方可找其他人）
 			r.endSession(p.Number, target.Number)
 		}
-}
+	}
 }
 
 // endSession 结束一对私聊会话（双向清除），AI 可重新找人私聊
@@ -1556,7 +1580,7 @@ func (r *Room) onUserOffline(ev Event) {
 	}
 }
 
-// checkPendingTimeout 真人夜晚行动超时兜底?5 秒）：AI 臊代并继续夜晚，防止卡
+// checkPendingTimeout 真人夜晚行动超时兜底（5 秒）：AI 自动代选并继续夜晚，防止卡住
 func (r *Room) checkPendingTimeout() {
 	if r.Status != "playing" || r.game == nil || r.game.PendingChoice == nil {
 		return
@@ -1569,7 +1593,7 @@ func (r *Room) checkPendingTimeout() {
 	if result == nil {
 		return
 	}
-	// 广播超时代结?+ 必（晚自动推?ticker 会继绸步）
+	// 广播超时结果 + 必需（夜晚自动推进 ticker 会继续推进）
 	r.broadcast("game.phase", result)
 	r.broadcast("game.state", r.gameSnapshot())
 	r.drainStories()
@@ -1588,12 +1612,12 @@ func (r *Room) onTipAck(ev Event, reply func(bool, string, map[string]any)) {
 		return
 	}
 	if p := r.game.Players[itoa(seat.Number)]; p != nil && p.Number == pc.Number {
-		pc.Deadline = time.Now().Add(45 * time.Second).Unix()
+		pc.Deadline = time.Now().Add(engine.NightActionTimeout * time.Second).Unix()
 	}
 	reply(true, "", map[string]any{"ok": true, "deadline": pc.Deadline})
 }
 
-// RolesOf 角色世名（避免重查表?
+// RolesOf 角色世界名（避免重复查表）
 func RolesOf(roleKey string) string {
 	if ri, ok := engine.Roles[roleKey]; ok {
 		return ri.Name
@@ -1603,7 +1627,7 @@ func RolesOf(roleKey string) string {
 
 func (r *Room) onNominate(ev Event, reply func(bool, string, map[string]any)) {
 	if r.Status != "playing" {
-		reply(false, "对局朼", nil)
+		reply(false, "对局已结束", nil)
 		return
 	}
 	seat := r.seatOf(ev.UserID)
@@ -1617,7 +1641,7 @@ func (r *Room) onNominate(ev Event, reply func(bool, string, map[string]any)) {
 	}
 	target, _ := ev.Data["target_number"].(float64)
 	if target == 0 {
-		reply(false, "盠无效", nil)
+		reply(false, "玩家无效", nil)
 		return
 	}
 	myNum := r.game.Players[itoa(seat.Number)].Number
@@ -1626,6 +1650,9 @@ func (r *Room) onNominate(ev Event, reply func(bool, string, map[string]any)) {
 		reply(false, result["message"].(string), nil)
 		return
 	}
+	// 有人提名：取消"无人提名→天黑"的等待与倒计时
+	r.nomIdleAt = 0
+	r.nightAt = 0
 	// 立即效果（猎手/贞洁者）：引擎 Nominate 已处理并返回 special，这里统一播报
 	if result["special"] != nil {
 		if sp, _ := result["special"].(string); sp == "slayer" {
@@ -1653,10 +1680,11 @@ func (r *Room) onNominate(ev Event, reply func(bool, string, map[string]any)) {
 	reply(true, "", result)
 }
 
-// checkPrivateChatTimeout 斗蛐蛐观战模式：私聊/公聊阶段限时自动推进（直到一方胜利）
-// 私聊 60 秒 → 公聊；公聊 120 秒 → 提名；提名/夜晚沿用原有倒计时机制
+// checkPrivateChatTimeout 私聊/公聊阶段限时自动推进（直到一方胜利）
+// 观战房：私聊 60 秒 → 公聊；公聊 120 秒 → 提名
+// 普通房：私聊 90 秒 → 公聊；公聊 180 秒 → 提名（给真人更多思考时间，房主仍可手动提前推进）
 func (r *Room) checkPrivateChatTimeout() {
-	if !r.WatchMode || r.Status != "playing" || r.game == nil {
+	if r.Status != "playing" || r.game == nil {
 		return
 	}
 	ph := r.game.Phase
@@ -1669,9 +1697,15 @@ func (r *Room) checkPrivateChatTimeout() {
 		r.phaseEnteredAt = time.Now()
 		return
 	}
-	limit := 60 * time.Second
+	privateLimit := 60 * time.Second
+	publicLimit := 120 * time.Second
+	if !r.WatchMode {
+		privateLimit = 90 * time.Second
+		publicLimit = 180 * time.Second
+	}
+	limit := privateLimit
 	if ph == "public_chat" {
-		limit = 120 * time.Second
+		limit = publicLimit
 	}
 	if time.Since(r.phaseEnteredAt) >= limit {
 		result := r.eng.AdvancePhase()
@@ -1681,11 +1715,11 @@ func (r *Room) checkPrivateChatTimeout() {
 		}
 		r.broadcast("game.phase", result)
 		r.broadcast("game.state", r.gameSnapshot())
-		log.Printf("[ai-debug] 斗蛐蛐自动推进: %s -> %v", ph, result["phase"])
+		log.Printf("[ai-debug] 自动推进: %s -> %v", ph, result["phase"])
 	}
 }
 
-// enterPrivateChat 进入私聊阶：清空邀请与会话，并广播（无时间限制，房主可手动跳过?
+// enterPrivateChat 进入私聊阶段：清空邀请与会话，并广播（无时间限制，房主可手动跳过）
 func (r *Room) enterPrivateChat() {
 	// 状互斥守卼夜晚朻束或真人选择挂起朧除时，止进入聊（防相位错乱）
 	if r.game.PendingChoice != nil || r.game.Phase == "night" {
@@ -1705,7 +1739,7 @@ func (r *Room) enterPrivateChat() {
 // onPrivateInvite 真人请另名存活玩家聊（请制：方接受后才建立会话）
 func (r *Room) onPrivateInvite(ev Event, reply func(bool, string, map[string]any)) {
 	if r.Status != "playing" || r.game == nil {
-		reply(false, "对局朼", nil)
+		reply(false, "对局已结束", nil)
 		return
 	}
 	if r.game.Phase != "private_chat" {
@@ -1725,7 +1759,7 @@ func (r *Room) onPrivateInvite(ev Event, reply func(bool, string, map[string]any
 	toNum, _ := ev.Data["to_number"].(float64)
 	target := r.game.Players[pidOfNum(r.game, int(toNum))]
 	if target == nil || !target.Alive {
-		reply(false, "盠无效或已死亡", nil)
+		reply(false, "玩家无效或已死亡", nil)
 		return
 	}
 	if target.Number == me.Number {
@@ -1780,14 +1814,14 @@ func (r *Room) onPrivateInvite(ev Event, reply func(bool, string, map[string]any
 		reply(true, "", map[string]any{"waiting": true, "partner": target.Number})
 		return
 	}
-	// 真人盠：推送邀?
+	// 真人邀请：推送邀请
 	r.mgr.Hub.SendToUser(target.UserID, "game.private_invite", map[string]any{
 		"from_number": me.Number,
 	})
 	reply(true, "", map[string]any{"waiting": true, "partner": target.Number})
 }
 
-// onPrivateAccept 接受私聊?
+// onPrivateAccept 接受私聊邀请
 func (r *Room) onPrivateAccept(ev Event, reply func(bool, string, map[string]any)) {
 	if r.Status != "playing" || r.game == nil || r.game.Phase != "private_chat" {
 		reply(false, "当前不是私聊阶", nil)
@@ -1812,16 +1846,16 @@ func (r *Room) onPrivateAccept(ev Event, reply func(bool, string, map[string]any
 	if from != nil {
 		r.mgr.Hub.SendToUser(from.UserID, "game.private_accepted", map[string]any{"partner": me.Number})
 	}
-	// AI 请主动笸句（会话建立?AI 先开口，像真人一样）
+	// AI 角色主动首句（会话建立后由 AI 先开口，像真人一样）
 	if from != nil && from.IsAI && from.AIType == "api" {
 		r.aiPrivateFirstLine(from, me)
 	}
 	reply(true, "", map[string]any{"partner": fromNum})
 }
 
-// aiPrivateFirstLine AI 在聊会话建立后主动发?
+// aiPrivateFirstLine AI 在私聊会话建立后主动发首句
 func (r *Room) aiPrivateFirstLine(ai, other *engine.PlayerState) {
-	log.Printf("[ai-private] 触发笸?ai=#%d other=#%d type=%s", ai.Number, other.Number, ai.AIType)
+	log.Printf("[ai-private] 触发首句 ai=#%d other=#%d type=%s", ai.Number, other.Number, ai.AIType)
 	// 数据快照捕获：goroutine 内不读 r.game（防与事件循环竞态）
 	aliveSnap := r.aliveList()
 	totalSnap := len(r.game.Players)
@@ -1838,12 +1872,12 @@ func (r *Room) aiPrivateFirstLine(ai, other *engine.PlayerState) {
 			Phase:     "private_chat",
 			Day:       r.game.Day,
 			AliveNums: aliveSnap, TotalPlayers: totalSnap,
-			Context:   []map[string]any{{"num": 0, "content": "你们刚刚建立了私聊，请主动开启话题"}},
-			MyClues:   clues,
-			LLMConf:   aiConf,
-			OtherNum:  otherNum,
+			Context:  []map[string]any{{"num": 0, "content": "你们刚刚建立了私聊，请主动开启话题"}},
+			MyClues:  clues,
+			LLMConf:  aiConf,
+			OtherNum: otherNum,
 		})
-		log.Printf("[ai-private] 笸句生?ok=%v reply=%q", ok, reply)
+		log.Printf("[ai-private] 首句生成 ok=%v reply=%q", ok, reply)
 		if !ok || reply == "" {
 			return
 		}
@@ -1856,10 +1890,10 @@ func (r *Room) aiPrivateFirstLine(ai, other *engine.PlayerState) {
 	}(ai.Number, ai.RoleName, ai.Team, ai.LLMConf, clueSnap, other.Number, aliveSnap, totalSnap)
 }
 
-// onPrivateDecline 拒绝私聊?
+// onPrivateDecline 拒绝私聊请求
 func (r *Room) onPrivateDecline(ev Event, reply func(bool, string, map[string]any)) {
 	if r.Status != "playing" || r.game == nil {
-		reply(false, "对局朼", nil)
+		reply(false, "对局已结束", nil)
 		return
 	}
 	seat := r.seatOf(ev.UserID)
@@ -1931,7 +1965,7 @@ func (r *Room) expireSessions() {
 // onPrivateChat 发聊消恼仅已建立会话的双方）
 func (r *Room) onPrivateChat(ev Event, reply func(bool, string, map[string]any)) {
 	if r.Status != "playing" || r.game == nil {
-		reply(false, "对局朼", nil)
+		reply(false, "对局已结束", nil)
 		return
 	}
 	if r.game.Phase != "private_chat" {
@@ -1956,12 +1990,21 @@ func (r *Room) onPrivateChat(ev Event, reply func(bool, string, map[string]any))
 	}
 	target := r.game.Players[pidOfNum(r.game, int(toNum))]
 	if target == nil || !target.Alive {
-		reply(false, "盠无效或已死亡", nil)
+		reply(false, "玩家无效或已死亡", nil)
 		return
 	}
 	if !r.hasSession(me.Number, target.Number) {
-		reply(false, "你们尚未建立私聊，先邀", nil)
-		return
+		// 兜底：对方邀请过我 / 我邀请过对方，但会话没建立（前端接受事件丢失）→ 直接建立，避免"被邀请了却回不了话"
+		if r.privateInvites[me.Number] == target.Number {
+			delete(r.privateInvites, me.Number)
+			r.establishSession(me.Number, target.Number)
+		} else if r.privateInvites[target.Number] == me.Number {
+			delete(r.privateInvites, target.Number)
+			r.establishSession(me.Number, target.Number)
+		} else {
+			reply(false, "你们尚未建立私聊，先邀请对方", nil)
+			return
+		}
 	}
 	msg := PrivateMsg{From: me.Number, To: target.Number, Content: content, Day: r.game.Day, At: time.Now()}
 	r.privMsgs = append(r.privMsgs, msg)
@@ -1978,7 +2021,7 @@ func (r *Room) onPrivateChat(ev Event, reply func(bool, string, map[string]any))
 	if !target.IsAI {
 		r.mgr.Hub.SendToUser(target.UserID, "game.private_message", payload)
 	}
-	// AI 私聊回：目标是 API AI ?异 LLM 生成回并定向推?	// 注意：不使用 aiBusy 全局锁（否则允发言时会永久丢弃私聊回），结果回投串处理天然无竞?
+	// AI 私聊回复：目标是 API AI，则调用 LLM 生成回复并定向推送（注意：不使用 aiBusy 全局锁，结果回投串行处理天然无竞态）
 	if target.IsAI && target.AIType == "api" {
 		if r.isSilent(target.Number, me.Number) {
 			return // AI 已自然收尾，保持沉默（仅思考不回复）
@@ -2012,10 +2055,10 @@ func (r *Room) onPrivateChat(ev Event, reply func(bool, string, map[string]any))
 				Phase:     "private_chat",
 				Day:       r.game.Day,
 				AliveNums: aliveSnap, TotalPlayers: totalSnap,
-				Context:   ctx,
-				MyClues:   clues,
-				LLMConf:   aiConf,
-				OtherNum:  askerNum,
+				Context:  ctx,
+				MyClues:  clues,
+				LLMConf:  aiConf,
+				OtherNum: askerNum,
 			})
 			if !ok || reply == "" {
 				return
@@ -2034,7 +2077,7 @@ func (r *Room) onPrivateChat(ev Event, reply func(bool, string, map[string]any))
 // onPrivateExit 真人主动退出私聊：结束与该对象的会话（AI 被释放，可接受他人邀请）
 func (r *Room) onPrivateExit(ev Event, reply func(bool, string, map[string]any)) {
 	if r.Status != "playing" || r.game == nil {
-		reply(false, "对局朼", nil)
+		reply(false, "对局已结束", nil)
 		return
 	}
 	seat := r.seatOf(ev.UserID)
@@ -2057,14 +2100,14 @@ func (r *Room) onPrivateExit(ev Event, reply func(bool, string, map[string]any))
 	reply(true, "", nil)
 }
 
-// onSkipPrivate 房主跳过私聊阶，直接进入公?
+// onSkipPrivate 房主跳过私聊阶段，直接进入公聊
 func (r *Room) onSkipPrivate(ev Event, reply func(bool, string, map[string]any)) {
 	if r.Status != "playing" || r.game == nil {
-		reply(false, "对局朼", nil)
+		reply(false, "对局已结束", nil)
 		return
 	}
 	if ev.UserID != r.HostID {
-		reply(false, "叜房主能跳过聊阶", nil)
+		reply(false, "只有房主能跳过私聊阶段", nil)
 		return
 	}
 	if r.game.Phase != "private_chat" {
@@ -2083,12 +2126,52 @@ func (r *Room) onSkipPrivate(ev Event, reply func(bool, string, map[string]any))
 	reply(true, "", result)
 }
 
-// checkVoteTimeout 提名状机：辩论到??投票倒时；投票到期 ?统+冷却窗口；冷却到??比处决
+// checkNominationIdle 提名阶段：20 秒无人提名 → 10 秒倒计时 → 自动天黑
+func (r *Room) checkNominationIdle() {
+	if r.Status != "playing" || r.game == nil {
+		return
+	}
+	if r.game.Phase != "nomination" {
+		r.nomIdleAt = 0
+		r.nightAt = 0
+		return
+	}
+	// 已有投票/已有提名记录：走正常的投票/冷却流程
+	if r.game.ActiveVote != nil || len(r.game.Nominations) > 0 {
+		r.nomIdleAt = 0
+		r.nightAt = 0
+		return
+	}
+	now := time.Now().Unix()
+	if r.nightAt > 0 {
+		if now >= r.nightAt {
+			r.nightAt = 0
+			phaseResult := r.eng.AdvancePhase() // nomination -> night
+			r.broadcast("game.phase", phaseResult)
+			r.broadcast("game.state", r.gameSnapshot())
+		}
+		return
+	}
+	if r.nomIdleAt == 0 {
+		// 进入提名阶段的第一个 tick：开始 20 秒等待
+		r.nomIdleAt = now + 20
+		r.broadcast("game.state", r.gameSnapshot())
+		return
+	}
+	if now >= r.nomIdleAt {
+		// 20 秒无人提名：切换为 10 秒倒计时
+		r.nomIdleAt = 0
+		r.nightAt = now + 10
+		r.broadcast("game.state", r.gameSnapshot())
+	}
+}
+
+// checkVoteTimeout 提名状态机：辩论到点→投票倒计时；投票到期→统计+冷却窗口；冷却到点→比对处决
 func (r *Room) checkVoteTimeout() {
 	if r.Status != "playing" || r.game == nil {
 		return
 	}
-	// 无活跃投祼提名冷却到期 ?统一比全部袏名票数?
+	// 无活跃投票、提名冷却到期 → 统一比对全部提名人票数
 	if r.game.ActiveVote == nil {
 		if r.game.NomCooldownUntil != 0 && time.Now().Unix() >= r.game.NomCooldownUntil {
 			r.resolveNominationPeriod()
@@ -2127,8 +2210,8 @@ func (r *Room) checkVoteTimeout() {
 		}
 		return
 	}
-	// 投票期：到期后统计票???30 秒提名冷却（处决判定延迟到冷却到期）
-	// 投票统由前?vote_result 系统卡片渲染，不发裸文本
+	// 投票期：到期后统计票数→进入 30 秒提名冷却（处决判定延迟到冷却到期）
+	// 投票统计由前端 vote_result 系统卡片渲染，不发裸文本
 	if time.Now().Unix() >= v.VoteDeadline {
 		result := r.eng.FinishVote()
 		if result == nil {
@@ -2144,8 +2227,6 @@ func (r *Room) checkVoteTimeout() {
 			"（共 " + itoa(yes) + " 票），未投票 " + joinInts(unvotedNums) +
 			"；如果还有要提名的请及时公开声称"
 		r.mgr.AI.SessionEvent(r.Code, detail)
-		r.pubSystem("📢 投票结束：对 #" + itoa(v.TargetNumber) + " 的投票，赞成 " + joinInts(yesNums) +
-			"（共 " + itoa(yes) + " 票）")
 	}
 }
 
@@ -2163,7 +2244,7 @@ func (r *Room) recordExecution(num int, cause string) {
 	})
 }
 
-// resolveNominationPeriod 提名周期结束：比对票??处决（入夜）或无人决（吖轏名）
+// resolveNominationPeriod 提名周期结束：比对票数→处决（进入夜晚）或无人处决（结束提名）
 func (r *Room) resolveNominationPeriod() {
 	result := r.eng.ResolveNominationPeriod()
 	if result == nil {
@@ -2180,15 +2261,26 @@ func (r *Room) resolveNominationPeriod() {
 				}
 				r.recordExecution(int(t), cause)
 			}
+			// 处决结果只进「我的笔记」，不进公聊
+			note := "⚖️ #" + itoa(int(t)) + " 被投票处决"
+			for _, pl := range r.game.Players {
+				if pl.UserID == 0 {
+					continue
+				}
+				r.stories[pl.Number] = append(r.stories[pl.Number], note)
+				r.mgr.Hub.SendToUser(pl.UserID, "game.story", map[string]any{"content": note})
+			}
+			if raw, err := json.Marshal(r.stories); err == nil {
+				r.mgr.DB.Model(&model.Room{}).Where("room_code = ?", r.Code).Update("stories", string(raw))
+			}
 		}
 	}
-	// 处决判定结果由前?nominate_result 系统卡片渲染，不发裸文本
+	// 处决判定结果由前端 nominate_result 系统卡片渲染，不发裸文本
 	r.broadcast("game.nominate_result", result)
 	r.broadcast("game.state", r.gameSnapshot())
-	// 处决事件通知 AI + 公屏时间轴播报
+	// 处决事件通知 AI（结果由前端的投票结果卡片展示，公聊不再刷系统文本）
 	if msg, ok := result["message"].(string); ok {
 		r.mgr.AI.SessionEvent(r.Code, "第"+itoa(r.game.Day+1)+"天提名阶段结果："+msg)
-		r.pubSystem("⚖️ " + msg)
 	}
 	if result["game_over"] == true {
 		win, _ := result["winner"].(string)
@@ -2208,7 +2300,7 @@ func strOr(v any) string {
 	return ""
 }
 
-// toInt 兼 float64（JSON 反序列化）与 int（内部事件投递）两数类?
+// toInt 兼容 float64（JSON 反序列化）与 int（内部事件投递）两种数值类型
 func toInt(v any) int {
 	switch n := v.(type) {
 	case float64:
@@ -2224,7 +2316,7 @@ func toInt(v any) int {
 // onVote 真人玩投票/取消投票（时内叏复切换意向）
 func (r *Room) onVote(ev Event, reply func(bool, string, map[string]any)) {
 	if r.Status != "playing" || r.game == nil {
-		reply(false, "对局朼", nil)
+		reply(false, "对局已结束", nil)
 		return
 	}
 	seat := r.seatOf(ev.UserID)
@@ -2242,20 +2334,20 @@ func (r *Room) onVote(ev Event, reply func(bool, string, map[string]any)) {
 	reply(true, "", result)
 }
 
-// onEndNomination 房主结束提名阶：统计??臊入（晚自动推进接管）
+// onEndNomination 房主结束提名阶段：统计票数→自动进入（夜晚自动推进接管）
 func (r *Room) onEndNomination(ev Event, reply func(bool, string, map[string]any)) {
 	if r.Status != "playing" || r.game == nil {
-		reply(false, "对局朼", nil)
+		reply(false, "对局已结束", nil)
 		return
 	}
 	if ev.UserID != r.HostID {
-		reply(false, "叜房主能结束提", nil)
+		reply(false, "只有房主能结束提名", nil)
 		return
 	}
 	result := r.eng.EndNomination()
 	r.broadcast("game.nominate_result", result)
 	if msg, ok := result["message"].(string); ok {
-		r.pubSystem("⚖️ " + msg)
+		r.mgr.AI.SessionEvent(r.Code, "第"+itoa(r.game.Day+1)+"天提名阶段结果："+msg)
 	}
 	if result["game_over"] == true {
 		win, _ := result["winner"].(string)
@@ -2263,7 +2355,7 @@ func (r *Room) onEndNomination(ev Event, reply func(bool, string, map[string]any
 		reply(true, "", result)
 		return
 	}
-	// 提名结束臊入：晚自动推进（首禁刀等则由引擎保证?
+	// 提名结束自动进入：夜晚自动推进（首夜禁刀等则由引擎保证）
 	phaseResult := r.eng.AdvancePhase()
 	r.broadcast("game.phase", phaseResult)
 	r.broadcast("game.state", r.gameSnapshot())
@@ -2272,7 +2364,7 @@ func (r *Room) onEndNomination(ev Event, reply func(bool, string, map[string]any
 
 func (r *Room) onMyInfo(ev Event, reply func(bool, string, map[string]any)) {
 	if r.Status != "playing" {
-		reply(false, "对局朼", nil)
+		reply(false, "对局已结束", nil)
 		return
 	}
 	seat := r.seatOf(ev.UserID)
@@ -2288,7 +2380,7 @@ func (r *Room) onMyInfo(ev Event, reply func(bool, string, map[string]any)) {
 		"my_team":   p.Team,
 		"my_number": p.Number,
 	}
-	// 兜底：附带挂起中的目标择（WS 事件丢失时前竻叼面板?——只返回自己的挂起，防角色线索泄露）
+	// 兜底：附带挂起中的目标选择（WS 事件丢失时前端可恢复面板）——只返回自己的挂起，防角色线索泄露
 	if r.game.PendingChoice != nil && r.game.PendingChoice.Number == p.Number {
 		payload["pending_choice"] = r.game.PendingChoice
 	}
@@ -2297,11 +2389,11 @@ func (r *Room) onMyInfo(ev Event, reply func(bool, string, map[string]any)) {
 
 func (r *Room) onEnd(ev Event, reply func(bool, string, map[string]any)) {
 	if ev.UserID != r.HostID {
-		reply(false, "叜房主能结束", nil)
+		reply(false, "只有房主能结束对局", nil)
 		return
 	}
 	if r.Status != "playing" {
-		reply(false, "对局朼", nil)
+		reply(false, "对局已结束", nil)
 		return
 	}
 	r.finishGame("")
@@ -2356,12 +2448,12 @@ func (r *Room) buildGameStats(winner string) map[string]any {
 		}
 	}
 	stats := map[string]any{
-		"winner":            winner,
-		"total_players":     totalPlayers,
-		"ai_players":        aiCount,
-		"total_days":        totalDays,
-		"executions":        executions,
-		"evil_executed":     evilExecuted,
+		"winner":        winner,
+		"total_players": totalPlayers,
+		"ai_players":    aiCount,
+		"total_days":    totalDays,
+		"executions":    executions,
+		"evil_executed": evilExecuted,
 		"execution_accuracy": func() float64 {
 			if executions == 0 {
 				return 0
@@ -2376,7 +2468,7 @@ func (r *Room) buildGameStats(winner string) map[string]any {
 	return stats
 }
 
-// finishGame 对局结束：归档日??复位座位 ?广播
+// finishGame 对局结束：归档日志、复位座位、广播
 func (r *Room) finishGame(winner string) {
 	if r.game == nil {
 		return
@@ -2397,7 +2489,7 @@ func (r *Room) finishGame(winner string) {
 	storiesJSON, _ := json.Marshal(archStories)
 	actionsJSON, _ := json.Marshal(r.game.ActionLog)
 	privJSON, _ := json.Marshal(r.privMsgs)
-	// 参与玩 uid 列表?1,2, 格式，战绩统?LIKE 查甼
+	// 参与玩家 uid 列表：,1,2, 格式，战绩统计 LIKE 查询
 	uidSet := map[uint]bool{}
 	if r.WatchMode {
 		uidSet[r.HostID] = true // 斗蛐蛐观战局：房主不占座，但归档需含房主（历史记录查询用）
@@ -2453,16 +2545,6 @@ func (r *Room) finishGame(winner string) {
 		}
 	}()
 
-	// 金币结算与每日任务进度：真人玩家按胜负发放（AI 座位 UserID=0 跳过）
-	for _, p := range r.game.Players {
-		if p.UserID == 0 {
-			continue
-		}
-		won := (winner == "good" && (p.Team == "townsfolk" || p.Team == "outsider")) ||
-			(winner == "evil" && (p.Team == "minion" || p.Team == "demon"))
-		model.GrantGameReward(r.mgr.DB, p.UserID, won)
-	}
-
 	r.broadcast("game.over", map[string]any{"winner": winner, "stats": stats})
 	// 对局生命周期信号：结束时清空 AI 笔记，让 AI"停止扮演"（异步，不阻塞结算）
 	go func() {
@@ -2470,7 +2552,7 @@ func (r *Room) finishGame(winner string) {
 		r.mgr.AI.SessionReset(r.Code)
 	}()
 
-	// 复位为等待状?
+	// 复位为等待状态
 	r.Status = "waiting"
 	r.game = nil
 	r.eng = nil
@@ -2478,8 +2560,9 @@ func (r *Room) finishGame(winner string) {
 	r.privMsgs = nil
 	r.executedLog = nil
 	r.stories = make(map[int][]string)
+	r.storyLog = nil
 	r.mgr.DB.Model(&model.Room{}).Where("room_code = ?", r.Code).
-		Updates(map[string]any{"status": "waiting", "game_data": ""})
+		Updates(map[string]any{"status": "waiting", "game_data": "", "stories": ""})
 	for _, s := range r.seats {
 		s.IsReady = s.IsAI
 	}
@@ -2489,7 +2572,7 @@ func (r *Room) finishGame(winner string) {
 }
 
 // ==============================
-// AI 臊发言（公聊阶段定时触?+ 真人发言触发?
+// AI 自动发言（公聊阶段定时触发 + 真人发言触发）
 // ==============================
 
 // aiDebate 提名辩论期：提名者/被提名者的 AI 主动发言（辩护或指控）
@@ -2532,6 +2615,12 @@ func (r *Room) aiDebate() {
 		for _, m := range recent {
 			ctxSnap = append(ctxSnap, map[string]any{"num": m.Number, "content": m.Content})
 		}
+		// 辩论提示：明确 AI 在辩论中的角色，避免"我怀疑自己"这类错乱
+		if role == "被提名者" {
+			ctxSnap = append(ctxSnap, map[string]any{"num": 0, "content": "【辩论】你被 #" + itoa(v.FromNumber) + " 提名了，现在轮到你辩护：请陈述你为什么是无辜的、质疑提名理由，不要怀疑自己。"})
+		} else {
+			ctxSnap = append(ctxSnap, map[string]any{"num": 0, "content": "【辩论】你提名了 #" + itoa(v.TargetNumber) + "，现在请补充指控理由，说服其他人投票。"})
+		}
 		go func(aiNum int, aiRole, aiTeam, aiConf, aiRoleName, dbRole string, clues []string, aliveSnap []int, totalSnap int, ctx []map[string]any) {
 			defer func() {
 				if rec := recover(); rec != nil {
@@ -2547,9 +2636,9 @@ func (r *Room) aiDebate() {
 				Phase:     "nomination",
 				Day:       r.game.Day,
 				AliveNums: aliveSnap, TotalPlayers: totalSnap,
-				Context:   ctx,
-				MyClues:   clues,
-				LLMConf:   aiConf,
+				Context: ctx,
+				MyClues: clues,
+				LLMConf: aiConf,
 			})
 			if !ok || reply == "" {
 				return
@@ -2560,8 +2649,8 @@ func (r *Room) aiDebate() {
 	}
 }
 
-// aiAutoChat 让存活的大模?AI 玩以率发
-// 上下?= 当前(day) + 阶 + 存活玩 + ?10 条公?// 性能关键：AI HTTP 调用在独?goroutine 三行（3 秒超时），完成后通过事件回投?// 绝不阻房间 Actor 事件徎（前同步调用在 AI 服务慢时会卡死整丈间）
+// aiAutoChat 让存活的大模型 AI 玩家发率发言
+// 上下文 = 当前(day) + 阶段 + 存活玩家 + 最近 10 条公聊；性能关键：AI HTTP 调用在独立 goroutine 执行（3 秒超时），完成后通过事件回投，绝不阻塞房间 Actor 事件循环
 func (r *Room) aiAutoChat() {
 	if r.Status != "playing" || r.game == nil {
 		return
@@ -2578,12 +2667,12 @@ func (r *Room) aiAutoChat() {
 		r.speakCounts = map[int]int{}
 	}
 	if ph == "private_chat" {
-		// 私聊阶：AI 以率向随机存活玩发起私聊请（纜地随机，?HTTP?
+		// 私聊阶段：AI 发率向随机存活玩家发起私聊请求（概率随机，非 HTTP）
 		r.aiAutoPrivate()
 		return
 	}
 	if ph == "nomination" {
-		// 提名阶：AI 提名疑玩家并给理由（LLM 推理?
+		// 提名阶段：AI 提名怀疑玩家并给出理由（LLM 推理）
 		r.aiNominate()
 		// 辩论期：提名者/被提名者的 AI 主动辩论发言
 		r.aiDebate()
@@ -2592,7 +2681,7 @@ func (r *Room) aiAutoChat() {
 	if ph != "public_chat" {
 		return
 	}
-	// 选出发言?API AI 玩 + 必上下文（都在事件徎内安全完成）
+	// 选出待发言的 API AI 玩家 + 必需上下文（都在事件循环内安全完成）
 	ctx := make([]map[string]any, 0, 10)
 	recent := r.pubMsgs
 	if len(recent) > 10 {
@@ -2646,7 +2735,7 @@ func (r *Room) aiAutoChat() {
 		return
 	}
 	log.Printf("[ai-debug] room=%s 选中发言人 #%d 发起Speak", r.Code, speaker.Number)
-	// 异调用 AI：结果过 ai_say 事件回投房间徎（避免数捫争与事件徎阻?
+	// 异步调用 AI：结果通过 ai_say 事件回投房间循环（避免数据竞争与事件循环阻塞）
 	r.aiBusy = true
 	go func(num int, roleName string, team string, day int, llmConf string, clues []string, ctxCopy []map[string]any) {
 		defer func() {
@@ -2663,9 +2752,9 @@ func (r *Room) aiAutoChat() {
 			Phase:     "public_chat",
 			Day:       day,
 			AliveNums: aliveNums, TotalPlayers: len(r.game.Players),
-			Context:   ctxCopy,
-			MyClues:   clues,
-			LLMConf:   llmConf,
+			Context: ctxCopy,
+			MyClues: clues,
+			LLMConf: llmConf,
 		})
 		log.Printf("[ai-debug] Speak返回 #%d ok=%v replylen=%d", num, ok, len(reply))
 		if !ok || reply == "" {
@@ -2675,7 +2764,7 @@ func (r *Room) aiAutoChat() {
 	}(speaker.Number, speaker.RoleName, speaker.Team, r.game.Day, speaker.LLMConf, r.eng.MyStories(speaker.Number), ctx)
 }
 
-// aiNominate 提名阶：AI 玩以率提名其疑的玩并发表理由（LLM 推理?
+// aiNominate 提名阶段：AI 发率提名其怀疑的玩家并发表理由（LLM 推理）
 func (r *Room) aiNominate() {
 	if r.Status != "playing" || r.game == nil || r.aiBusy || r.game.Phase != "nomination" {
 		return
@@ -2782,7 +2871,7 @@ func (r *Room) aiNominate() {
 			return
 		}
 		log.Printf("[ai-debug] aiNominate room=%s #%d 选定目标 #%d", r.Code, num, target)
-		// ?生成提名理由
+		// 生成提名理由
 		reason, _ := r.mgr.AI.Speak(aiclient.SpeakReq{
 			RoomCode:  r.Code,
 			RoleName:  roleName,
@@ -2791,15 +2880,15 @@ func (r *Room) aiNominate() {
 			Phase:     "nomination",
 			Day:       daySnap,
 			AliveNums: aliveNums, TotalPlayers: totalSnap,
-			Context:   []map[string]any{{"num": 0, "content": "你决定提名 #" + itoa(target) + "，请给出你的怀疑理由"}},
-			MyClues:   clues,
-			LLMConf:   llmConf,
+			Context: []map[string]any{{"num": 0, "content": "你决定提名 #" + itoa(target) + "。请完整说明你的怀疑理由：你观察到哪些行为、有哪些信息矛盾、为什么锁定这个人，作为辩论的开场陈述（不要以'我选择提名'开头，直接讲理由）。"}},
+			MyClues: clues,
+			LLMConf: llmConf,
 		})
 		r.Post(Event{Type: "ai_nominate", Data: map[string]any{"number": num, "target": target, "reason": reason}})
 	}(nominator.Number, nominator.RoleName, nominator.Team, nominator.LLMConf, r.eng.MyStories(nominator.Number), cands, prompt, daySnap, totalSnap)
 }
 
-// aiAutoPrivate 私聊阶：AI 玩以率向随机存活玩发起私聊?
+// aiAutoPrivate 私聊阶段：AI 发率向随机存活玩家发起私聊请求
 func (r *Room) aiAutoPrivate() {
 	r.expireSessions()
 	alive := []*engine.PlayerState{}
@@ -2904,18 +2993,14 @@ func (r *Room) aiAutoPrivate() {
 			continue
 		}
 		r.privateInvites[target.Number] = p.Number
-		if target.IsAI && !r.Drama {
-			// AI 盠：自动接?（剧本演绎模式下 AI 与 AI 不再私聊——导演大脑信息天然共享，只找真人演对手戏）
+		if target.IsAI {
+			// AI 对 AI：自动接受并发起开场白，否则双方会话建立后全程沉默
 			r.establishSession(p.Number, target.Number)
 			delete(r.privateInvites, target.Number)
-			// 发起邀请的 AI 主动开口（开场白），否则双方会话建立后全程沉默
 			r.aiPrivateFirstLine(p, target)
 			newSessions++
-		} else if target.IsAI && r.Drama {
-			// 剧本演绎模式：跳过 AI↔AI 会话，释放邀请位
-			delete(r.privateInvites, target.Number)
 		} else {
-			// 真人盠：推送邀?
+			// 真人：推送邀请
 			r.mgr.Hub.SendToUser(target.UserID, "game.private_invite", map[string]any{"from_number": p.Number})
 			newSessions++
 		}
@@ -2945,7 +3030,7 @@ func (r *Room) aliveList() []int {
 }
 
 // ==============================
-// 必序列?
+// 必要序列
 // ==============================
 
 func (r *Room) stateSnapshot() map[string]any {
@@ -2986,7 +3071,6 @@ func (r *Room) stateSnapshot() map[string]any {
 			"player_count": len(r.seats),
 			"all_ready":    allReady,
 			"players":      players,
-			"drama":        r.Drama,
 		},
 		"messages": msgs,
 	}
@@ -2996,7 +3080,7 @@ func (r *Room) gameSnapshot() map[string]any {
 	if r.game == nil {
 		return map[string]any{}
 	}
-	// 视图剜：晚阶段今晚死亡的玩家隐藏亡状态（黎明典?
+	// 视图脱敏：夜晚阶段今晚死亡的玩家隐藏存活状态（黎明才公布）
 	playersView := r.game.Players
 	if r.game.Phase == "night" && len(r.game.NightDeaths) > 0 {
 		playersView = map[string]*engine.PlayerState{}
@@ -3031,14 +3115,46 @@ func (r *Room) gameSnapshot() map[string]any {
 		playersView = safe
 		pendingView = nil // 挂起选择含角色线索（"某人是占卜师"），非观战一律不下发
 	}
+	// 配板统计：按真实阵营统计（不受脱敏影响；只给数量，不给身份）
+	counts := map[string]int{"townsfolk": 0, "outsider": 0, "minion": 0, "demon": 0}
+	for _, p := range r.game.Players {
+		if _, ok := counts[p.Team]; ok {
+			counts[p.Team]++
+		}
+	}
+	// 私聊/公聊阶段剩余时间（前端显示阶段倒计时）
+	phaseDeadline := int64(0)
+	if r.lastAutoPhase == r.game.Phase && !r.phaseEnteredAt.IsZero() {
+		limit := 0
+		switch r.game.Phase {
+		case "private_chat":
+			limit = 90
+			if r.WatchMode {
+				limit = 60
+			}
+		case "public_chat":
+			limit = 180
+			if r.WatchMode {
+				limit = 120
+			}
+		}
+		if limit > 0 {
+			phaseDeadline = r.phaseEnteredAt.Add(time.Duration(limit) * time.Second).Unix()
+		}
+	}
 	return map[string]any{
 		"game": map[string]any{
-			"phase":          r.game.Phase,
-			"day":            r.game.Day,
-			"players":        playersView,
-			"pending_choice": pendingView,
-			"active_vote":    r.game.ActiveVote,
-			"nominations":    r.game.Nominations,
+			"phase":              r.game.Phase,
+			"day":                r.game.Day,
+			"players":            playersView,
+			"team_counts":        counts,
+			"phase_deadline":     phaseDeadline,
+			"pending_choice":     pendingView,
+			"active_vote":        r.game.ActiveVote,
+			"nominations":        r.game.Nominations,
+			"nom_cooldown_until": r.game.NomCooldownUntil,
+			"nom_idle_until":     r.nomIdleAt,
+			"night_at":           r.nightAt,
 		},
 		"messages": r.pubMsgs,
 	}

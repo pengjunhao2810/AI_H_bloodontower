@@ -6,7 +6,8 @@
     <title>暗流涌动 — 血染钟楼</title>
     <link rel="stylesheet" href="/static/vendor/fonts/inter.css">
     <link rel="stylesheet" href="/static/vendor/element-plus.css">
-    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261103c">
+    <link rel="stylesheet" href="/static/css/pbp-theme.css?v=20261217a">
     <style>[v-cloak] { display: none; }</style>
 </head>
 <body>
@@ -25,172 +26,218 @@
 <div id="app" v-cloak>
 
     <!-- ==================== 登录 / 注册 ==================== -->
-    <div v-if="view==='login'" class="center-screen">
-        <div class="card spotlight" style="width:400px;max-width:92vw;padding:40px 36px;">
-            <div style="text-align:center;margin-bottom:28px;">
-                <div style="width:48px;height:48px;margin:0 auto 16px;border-radius:14px;display:flex;align-items:center;justify-content:center;
-                            background:linear-gradient(135deg,rgba(94,106,210,0.35),rgba(94,106,210,0.08));border:1px solid rgba(94,106,210,0.4);
-                            box-shadow:0 0 24px rgba(94,106,210,0.25);">
-                    <span style="font-size:22px;">🌘</span>
+    <div v-if="view==='login'" class="full login-page">
+        <div class="login-wrap">
+            <div class="login-hero">
+                <img class="lh-logo" src="/static/assets/logo.svg?v=20261104e" alt="">
+                <div class="lh-kicker">BLOOD ON THE CLOCKTOWER</div>
+                <h1 class="lh-title">暗流涌动</h1>
+                <div class="lh-sub">线上血染钟楼 · 多人社交推理桌游</div>
+                <div class="lh-chips">
+                    <span>🎭 22 个角色</span>
+                    <span>🤖 大模型 AI 玩家</span>
+                    <span>👁️ 上帝视角观战</span>
                 </div>
-                <div class="label-mono" style="margin-bottom:8px;">BLOOD ON THE CLOCKTOWER</div>
-                <div class="title-display grad-text">暗流涌动</div>
-                <div class="body-text" style="margin-top:6px;">线上血染钟楼 · 多人社交推理桌游</div>
             </div>
-            <div style="margin-bottom:10px;">
-                <input class="input" v-model="loginForm.username" placeholder="用户名" maxlength="20" @keyup.enter="doLogin" autocomplete="username">
+            <div class="login-card card spotlight">
+                <div class="lc-head">
+                    <div class="lc-title">{{ isRegister ? '创建账号' : '欢迎回来' }}</div>
+                    <div class="lc-sub">{{ isRegister ? '注册后即可创建房间，开始第一局' : '登录后继续你的夜晚' }}</div>
+                </div>
+                <div class="lc-label">用户名</div>
+                <input class="input lc-input" v-model="loginForm.username" placeholder="输入用户名" maxlength="20" @keyup.enter="doLogin" autocomplete="username">
+                <div class="lc-label">密码</div>
+                <input class="input lc-input" type="password" v-model="loginForm.password" placeholder="至少 6 位" maxlength="50" @keyup.enter="doLogin" autocomplete="current-password">
+                <div class="lc-label">验证码</div>
+                <div class="lc-captcha">
+                    <input class="input" v-model="loginForm.captcha" placeholder="不区分大小写" maxlength="4"
+                           style="flex:1;font-family:var(--font-mono);letter-spacing:0.3em;text-transform:uppercase;" @keyup.enter="doLogin">
+                    <canvas id="captchaCanvas" width="110" height="40" class="lc-canvas" @click="refreshCaptcha" title="点击刷新验证码"></canvas>
+                </div>
+                <button class="btn btn-primary btn-block lc-submit" @click="doLogin" :disabled="busy">
+                    {{ isRegister ? '创建账号' : '登 录' }}
+                </button>
+                <button class="btn btn-ghost btn-block lc-switch" @click="isRegister=!isRegister">
+                    {{ isRegister ? '已有账号？去登录' : '没有账号？注册一个' }}
+                </button>
             </div>
-            <div style="margin-bottom:10px;">
-                <input class="input" type="password" v-model="loginForm.password" placeholder="密码（至少 6 位）" maxlength="50" @keyup.enter="doLogin" autocomplete="current-password">
-            </div>
-            <div v-if="isRegister" style="margin-bottom:10px;display:flex;gap:8px;">
-                <input class="input" v-model="loginForm.email" placeholder="邮箱（可选）" maxlength="60" style="flex:1;">
-                <input class="input" v-model="loginForm.phone" placeholder="电话（可选）" maxlength="20" style="flex:1;">
-            </div>
-            <div style="margin-bottom:20px;display:flex;gap:8px;align-items:center;">
-                <input class="input" v-model="loginForm.captcha" placeholder="验证码（不区分大小写）" maxlength="4"
-                       style="flex:1;font-family:var(--font-mono);letter-spacing:0.3em;text-transform:uppercase;" @keyup.enter="doLogin">
-                <canvas id="captchaCanvas" width="110" height="40" style="border:1px solid #2a2f3c;border-radius:6px;cursor:pointer;flex-shrink:0;" @click="refreshCaptcha" title="点击刷新验证码"></canvas>
-            </div>
-            <button class="btn btn-primary btn-block" style="padding:11px 14px;margin-bottom:10px;" @click="doLogin" :disabled="busy">
-                {{ isRegister ? '创建账号' : '登 录' }}
-            </button>
-            <button class="btn btn-ghost btn-block" @click="isRegister=!isRegister">
-                {{ isRegister ? '已有账号？去登录' : '没有账号？注册一个' }}
-            </button>
         </div>
     </div>
 
     <!-- ==================== 大厅 ==================== -->
     <div v-else-if="view==='lobby'" class="full">
-        <div class="bar">
-            <div style="display:flex;align-items:center;gap:10px;">
-                <span style="font-size:16px;">🌘</span>
-                <span class="title-md grad-text">暗流涌动</span>
+        <div class="bar pbp-bar">
+            <div class="pbp-bar-left">
+                <img class="pbp-brand-mark pbp-logo" src="/static/assets/logo.svg?v=20261104e" alt="">
+                <span class="pbp-brand-name">暗流涌动</span>
+                <span class="pbp-bar-divider"></span>
+                <span class="label-mono" style="font-size:10px;color:#8a7f68;letter-spacing:.22em;">GAME LOBBY</span>
             </div>
-            <div style="display:flex;align-items:center;gap:14px;">
-                <span class="body-sm" style="cursor:pointer;" @click="profileDialog=true" title="点击修改个人资料">
-                    <span style="font-size:16px;">{{ user.avatar || '😀' }}</span>
-                    <template v-if="user.title"><span style="color:#e8b23c;margin-left:2px;">【{{ user.title }}】</span></template>
-                    {{ user.username }}
-                </span>
+            <div class="pbp-bar-right">
+                <span class="pbp-user-chip">{{ user.username }}</span>
                 <button class="btn btn-ghost btn-sm" @click="openStatsPanel">📊 战绩与回放</button>
                 <button class="btn btn-ghost btn-sm" @click="openFriendPanel">👥 好友</button>
                 <button class="btn btn-ghost btn-sm" @click="doLogout">登出</button>
             </div>
         </div>
-        <div class="center-screen" style="height:calc(100% - 54px);">
-            <div class="card spotlight" style="width:440px;max-width:92vw;padding:32px;">
-                <div class="label-mono" style="margin-bottom:10px;">GAME LOBBY</div>
-                <div class="title-lg grad-text" style="margin-bottom:22px;">开始你的夜晚</div>
-                <button class="btn btn-primary btn-block" style="padding:12px 14px;margin-bottom:10px;" @click="createRoom" :disabled="busy">
-                    <span style="font-size:15px;">＋</span> 创建房间
+        <div class="lobby-wrap">
+            <div class="lobby-hero">
+                <img class="lh-moon lh-logo" src="/static/assets/logo.svg?v=20261104e" alt="">
+                <div class="lh-kicker">BLOOD ON THE CLOCKTOWER</div>
+                <h1 class="lh-title">暗流涌动</h1>
+                <div class="lh-sub">线上血染钟楼 · 多人社交推理桌游</div>
+                <div class="lh-chips">
+                    <span>🌙 昼夜轮换</span>
+                    <span>💬 私聊博弈</span>
+                    <span>⚖️ 提名处决</span>
+                    <span>🤖 AI 混战</span>
+                </div>
+                <div class="lh-steps">
+                    <div class="lh-step"><b>01</b><span>创建房间</span></div>
+                    <div class="lh-line"></div>
+                    <div class="lh-step"><b>02</b><span>添加 AI / 邀请好友</span></div>
+                    <div class="lh-line"></div>
+                    <div class="lh-step"><b>03</b><span>开始对局</span></div>
+                </div>
+            </div>
+            <div class="lobby-actions card spotlight">
+                <div class="la-title">开始你的夜晚</div>
+                <div class="la-sub">选一种方式进入小镇</div>
+                <button class="la-primary" @click="createRoom" :disabled="busy">
+                    <span class="la-ico">＋</span>
+                    <span class="la-body"><b>创建房间</b><small>自己当房主，邀请好友或添加 AI</small></span>
                 </button>
-                <button class="btn btn-block" style="padding:11px 14px;margin-bottom:14px;border-color:#e8b23c;color:#e8b23c;" @click="createArena" :disabled="busy" title="纯 AI 对战，上帝视角观战，赛后生成完整对局记录">
-                    ⚔️ 电子斗蛐蛐
+                <button class="la-secondary" @click="createArena" :disabled="busy" title="纯 AI 对战，上帝视角观战">
+                    <span class="la-ico">⚔️</span>
+                    <span class="la-body"><b>电子斗蛐蛐</b><small>纯 AI 对战 · 上帝视角观战</small></span>
                 </button>
-                <div class="hairline"></div>
-                <div style="display:flex;gap:10px;">
+                <div class="la-divider"><span>或加入现有房间</span></div>
+                <div class="la-join">
                     <input class="input" v-model="joinCode" placeholder="输入 6 位房间码" maxlength="6"
-                           style="text-transform:uppercase;flex:1;font-family:var(--font-mono);letter-spacing:0.2em;" @keyup.enter="joinRoom">
-                    <button class="btn" style="flex-shrink:0;" @click="joinRoom" :disabled="busy">加入房间</button>
+                           style="text-transform:uppercase;flex:1;font-family:var(--font-mono);letter-spacing:0.2em;"
+                           @keyup.enter="joinRoom">
+                    <button class="btn btn-primary" style="flex-shrink:0;" @click="joinRoom" :disabled="busy">加入</button>
                 </div>
-                <div class="hint" style="margin-top:18px;">
-                    创建房间 → 添加 AI 玩家 → 开始对局<br>
-                    昼夜轮换 · 聊天推理 · 提名处决<br>
-                    ⚔️ 斗蛐蛐：纯 AI 对战，上帝视角观战
-                </div>
+                <div class="la-hint">房间码可在房主「复制邀请链接」里获得</div>
             </div>
         </div>
     </div>
 
     <!-- ==================== 房间 ==================== -->
     <div v-else-if="view==='room'" class="full">
-        <div class="bar">
+        <div class="bar pbp-bar">
             <div style="display:flex;align-items:center;gap:14px;">
-                <span style="font-size:16px;">🌘</span>
-                <span class="title-md">{{ watchMode ? '⚔️ 电子斗蛐蛐' : '房间' }}</span>
-                <span class="tag" style="font-family:var(--font-mono);letter-spacing:0.15em;">{{ roomCode }}</span>
-                <button v-if="!watchMode" class="btn btn-ghost btn-sm" @click="copyRoomLink" title="复制房间链接分享给好友">🔗 复制邀请链接</button>
+                <img class="pbp-brand-mark pbp-logo" src="/static/assets/logo.svg?v=20261104e" alt="">
+                <span class="pbp-brand-name">{{ watchMode ? '电子斗蛐蛐' : '房间' }}</span>
+                <span v-if="!watchMode" class="tag" style="font-family:var(--font-mono);letter-spacing:0.15em;">{{ roomCode }}</span>
             </div>
             <div style="display:flex;align-items:center;gap:10px;">
-                <span class="tag tag-dim">{{ room ? room.player_count : 0 }} / {{ room ? room.max_players : 0 }} 人</span>
-                <span class="tag">{{ room ? aiCount(room) : 0 }} 个 AI</span>
+                <span v-if="!watchMode" class="pbp-info-chip">{{ room ? room.player_count : 0 }} / {{ room ? room.max_players : 0 }} 人</span>
                 <button class="btn btn-danger btn-sm" @click="leaveRoom">离开</button>
             </div>
         </div>
         <div class="main">
-            <!-- 左：玩家 -->
-            <div class="card side-col" style="width:300px;flex-shrink:0;display:flex;flex-direction:column;padding:20px;min-height:0;">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-                    <span class="title-md">玩家</span>
-                    <span style="display:flex;align-items:center;gap:8px;">
-                        <span class="label-mono" style="font-size:10px;">{{ room ? room.player_count : 0 }} PLAYERS</span>
-                        <button class="btn btn-sm" @click="toggleLayout" :title="layoutMode === 'list' ? '切换为环形座位' : '切换为列表'">
-                            {{ layoutMode === 'list' ? '⭕ 环形' : '☰ 列表' }}
-                        </button>
-                    </span>
+            <!-- 左：圆盘座位（参考对局样式） -->
+            <div class="card pbp-table" style="flex:1;display:flex;flex-direction:column;padding:0;min-height:0;position:relative;overflow:hidden;">
+                <div class="pbp-comp">
+                    <div class="r2" style="margin-top:0;"><span v-if="!watchMode">{{ room ? room.player_count : 0 }} / {{ room ? room.max_players : 0 }} 人</span><span v-else>上限 {{ room ? room.max_players : 0 }} 人</span></div>
                 </div>
-                <div v-if="layoutMode === 'list'" class="scroll-area">
-                    <div v-for="p in roomPlayers" :key="p.id" class="player">
-                        <span class="player-num">#{{ p.seat_number + 1 }}</span>
-                        <span class="player-name">{{ p.username }}</span>
-                        <span v-if="p.user_id === room.host_id" class="tag tag-yellow">房主</span>
-                        <span v-else-if="p.is_ai" class="tag">AI</span>
-                        <span v-if="!p.is_ai && p.is_ready" class="tag tag-green">就绪</span>
-                    </div>
+                <div class="pbp-script">
+                    <div class="name">暗流涌动</div>
+                    <div class="en">TROUBLE BREWING</div>
+                    <div class="day">{{ watchMode ? '纯 AI 对战 · 上帝视角' : '等待玩家加入' }}</div>
                 </div>
-                <div v-else id="circle-area-room" class="circle-area">
-                    <div v-for="p in roomCirclePlayers" :key="'rc'+p.id" class="circle-seat"
+                <div id="circle-area-room" class="circle-area pbp-circles" style="flex:1;height:auto;min-height:0;">
+                    <div v-for="p in roomCirclePlayers" :key="'rc'+p.id" class="pbp-seat"
                          :style="{ left: p.x + 'px', top: p.y + 'px' }">
-                        <div v-if="p.is_ai" class="circle-status">🤖</div>
-                        <div v-else class="circle-status alive-dot"></div>
-                        <div class="circle-num">#{{ p.seat_number + 1 }}</div>
-                        <div class="circle-role">{{ p.username }}</div>
-                    </div>
-                    <div class="circle-center">
-                        <div style="font-size:20px;">🌘</div>
-                        <div style="font-size:11px;color:#a5aef0;font-weight:700;">{{ room ? room.player_count : 0 }} 人</div>
+                        <div class="pbp-token">
+                            <div class="pbp-ring"></div>
+                            <div class="pbp-role-img" style="display:flex;align-items:center;justify-content:center;font-size:26px;">
+                                <template v-if="p.is_ai">🤖</template>
+                                <template v-else-if="p.user_id === room.host_id">👑</template>
+                                <template v-else>😀</template>
+                            </div>
+                        </div>
+                        <div class="pbp-seat-label"><span class="no">{{ p.seat_number + 1 }}.</span><span class="nm">{{ p.username }}</span></div>
                     </div>
                 </div>
-                <div style="margin-top:auto;padding-top:14px;display:flex;flex-wrap:wrap;gap:8px;">
+            </div>
+            <!-- 右：房间设置（内嵌 AI 配置，替代原弹窗） -->
+            <div class="card" style="width:390px;flex-shrink:0;display:flex;flex-direction:column;padding:16px;min-height:0;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-shrink:0;">
+                    <span class="title-md">房间设置</span>
+                    <span class="label-mono" style="font-size:10px;">SETTINGS</span>
+                </div>
+                <div class="scroll-area" style="flex:1;min-height:0;padding-right:2px;">
+                    <!-- 人数 -->
+                    <div style="margin-bottom:14px;">
+                        <div class="label-mono" style="margin-bottom:6px;">👥 对局人数</div>
+                        <div style="display:flex;gap:8px;align-items:center;">
+                            <el-input-number v-model="seatCount" :min="5" :max="12" size="small" style="flex:1;"></el-input-number>
+                            <button class="btn btn-sm" @click="setSeats">设定</button>
+                        </div>
+                    </div>
+                    <!-- ① 选择大模型服务 -->
+                    <div class="label-mono" style="margin-bottom:6px;">① 选择大模型服务</div>
+                    <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:12px;">
+                        <button v-for="pr in llmPresets" :key="pr.key" class="btn btn-sm"
+                                :class="{ 'btn-primary': llmForm.provider === pr.key }"
+                                @click="pickLlmPreset(pr.key)">{{ pr.label }}</button>
+                    </div>
+                    <!-- ② API 配置 -->
+                    <div class="label-mono" style="margin-bottom:6px;">② 填写 API 配置</div>
+                    <input class="input" v-model="llmForm.api_key"
+                           :placeholder="llmForm.provider === 'ollama' ? 'Ollama 本地无需 Key' : 'API Key（必填）'"
+                           style="width:100%;margin-bottom:8px;">
+                    <div style="display:flex;gap:8px;margin-bottom:8px;">
+                        <input class="input" v-model="llmForm.base_url" placeholder="服务地址" style="flex:1;">
+                        <el-select v-model="llmForm.model" filterable allow-create default-first-option
+                                   placeholder="模型" style="flex:1;">
+                            <el-option v-for="m in llmModelOptions" :key="m" :label="m" :value="m"></el-option>
+                        </el-select>
+                    </div>
+                    <div style="display:flex;gap:8px;margin-bottom:12px;align-items:center;">
+                        <button class="btn btn-sm" @click="pingLlm">🔌 测试连接</button>
+                        <span style="font-size:11px;color:var(--dim);" v-html="pingResult"></span>
+                    </div>
+                    <button class="btn btn-primary btn-block" @click="confirmAddLlmAI" :disabled="llmBusy">
+                        {{ llmBusy ? '添加中…' : '＋ 添加一个 AI 玩家' }}
+                    </button>
+                    <!-- ③ 座位列表（拖动卡片换座） -->
+                    <div style="margin-top:16px;border-top:1px solid rgba(201,162,39,.15);padding-top:12px;">
+                        <div class="label-mono" style="margin-bottom:6px;">③ 座位列表（拖动卡片换座）</div>
+                        <div v-for="(p, idx) in roomPlayers" :key="p.seat_number" class="pbp-ai-item pbp-draggable"
+                             :class="{ 'drag-over': dragOverIdx === idx }"
+                             :draggable="isHost ? 'true' : 'false'"
+                             @dragstart="onSeatDragStart(idx)"
+                             @dragenter.prevent="onSeatDragEnter(idx)"
+                             @dragover.prevent
+                             @dragend="onSeatDragEnd"
+                             @drop.prevent="onSeatDrop(idx)">
+                            <span style="font-size:12px;">
+                                <b style="color:#e7c899;">座位 {{ p.seat_number + 1 }}</b>
+                                <span style="margin-left:6px;">{{ p.username }}</span>
+                                <span v-if="p.is_ai" class="tag tag-dim" style="margin-left:4px;">AI</span>
+                                <span v-if="p.is_ready" class="tag tag-green" style="margin-left:4px;">就绪</span>
+                                <span v-if="p.user_id === room.host_id" class="tag tag-yellow" style="margin-left:4px;">房主</span>
+                            </span>
+                            <button v-if="p.is_ai" class="btn btn-danger btn-sm" @click="removeAI(p.seat_number)" @mousedown.stop>踢出</button>
+                            <button v-else-if="p.user_id !== room.host_id" class="btn btn-danger btn-sm" @click="kickPlayer(p.user_id)" @mousedown.stop>踢出</button>
+                        </div>
+                        <div v-if="!roomPlayers.length" class="hint">还没有玩家</div>
+                    </div>
+                </div>
+                <!-- 底部固定：邀请 / 开始 / 准备 -->
+                <div style="margin-top:10px;flex-shrink:0;display:flex;flex-direction:column;gap:8px;">
                     <template v-if="isHost">
-                        <button class="btn btn-sm" @click="openLlmDialog" :disabled="busy">⚙️ 房间设置</button>
-                        <button v-if="!watchMode" class="btn btn-sm" @click="openInviteDialog">✉ 邀请好友</button>
-                        <button class="btn btn-primary btn-block" style="margin-top:2px;padding:11px;" @click="startGame" :disabled="busy">
-                            ▶ 开始游戏
-                        </button>
+                        <button v-if="!watchMode" class="btn btn-block" @click="openInviteDialog">✉ 邀请好友</button>
+                        <button class="btn btn-primary btn-block" style="padding:12px;" @click="startGame" :disabled="busy">▶ 开始游戏</button>
                     </template>
                     <template v-else>
-                        <button class="btn btn-block" @click="toggleReady" :disabled="busy">
+                        <button class="btn btn-primary btn-block" @click="toggleReady" :disabled="busy">
                             {{ myReady ? '✓ 已就绪 · 点击取消' : '准 备' }}
                         </button>
                     </template>
-                </div>
-            </div>
-            <!-- 右：聊天 -->
-            <div class="card spotlight" style="flex:1;display:flex;flex-direction:column;padding:20px;min-height:0;">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-                    <span class="title-md">房间聊天</span>
-                    <span class="label-mono" style="font-size:10px;">LOUNGE</span>
-                </div>
-                <div id="room-msgs" class="scroll-area">
-                    <div v-for="m in roomMessages" :key="m.id" class="msg"
-                         :class="{ system: m.system }">
-                        <template v-if="m.system">{{ m.content }}</template>
-                        <template v-else>
-                            <span class="num">[{{ m.username }}]</span> {{ m.content }}
-                        </template>
-                    </div>
-                    <div v-if="!roomMessages.length" class="hint" style="text-align:center;padding:40px 0;">
-                        等待玩家加入，聊点什么吧…
-                    </div>
-                </div>
-                <div v-if="!watchMode" style="display:flex;gap:10px;margin-top:14px;">
-                    <input class="input" v-model="chatText" placeholder="输入消息，回车发送…" maxlength="500"
-                           style="flex:1;" @keyup.enter="sendRoomMsg">
-                    <button class="btn" style="flex-shrink:0;" :style="recording ? 'border-color:#ee9aa4;color:#ee9aa4;' : ''" @click="startVoice('room')" title="语音输入">{{ recording ? '🔴 停止' : '🎤' }}</button>
-                    <button class="btn btn-primary" style="flex-shrink:0;" @click="sendRoomMsg">发送</button>
                 </div>
             </div>
         </div>
@@ -198,35 +245,21 @@
 
     <!-- ==================== 游戏 ==================== -->
     <div v-else-if="view==='game'" class="full">
-        <div class="bar">
-            <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
-                <span style="font-size:16px;">🌘</span>
-                <span class="title-md">暗流涌动</span>
-                <span class="body-sm">D{{ game ? game.day + 1 : 1 }}</span>
-                <span class="tag" :class="phaseTagClass">{{ phaseLabel }}</span>
-                <span v-if="privatePhase" class="tag tag-yellow">
-                    🤫 私聊阶段 · 点击左侧玩家条目发起私聊
-                </span>
-                <span v-if="nightInfo" class="tag tag-dim" style="font-family:var(--font-mono);">
-                    {{ nightInfo.role_name }} · {{ nightInfo.step }}/{{ nightInfo.total }}
-                </span>
-                <span v-if="game && game.pending_choice" class="tag tag-yellow">
-                    ⏳ 等待 #{{ game.pending_choice.number }} 选择目标
-                    <template v-if="game.pending_choice.number === myNumber">（就是你！请在聊天卡片中选择目标）</template>
+        <div class="bar pbp-bar">
+            <div class="pbp-bar-left">
+                <img class="pbp-brand-mark pbp-logo" src="/static/assets/logo.svg?v=20261104e" alt="">
+                <span class="pbp-brand-name">暗流涌动</span>
+                <span class="pbp-bar-divider"></span>
+                <span class="pbp-phase-chip" :class="phaseTagClass">{{ phaseLabel }}</span>
+                <span v-if="phaseLeft > 0" class="pbp-info-chip">⏳ {{ phaseLeft }} 秒</span>
+                <span v-if="game && game.pending_choice" class="pbp-info-chip warn">
+                    ⏳ 等待 #{{ game.pending_choice.number }} 选择
                 </span>
             </div>
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div class="pbp-bar-right">
                 <template v-if="!watchMode">
-                    <span class="body-sm">{{ user.username }} · <b style="color:#a5aef0;font-family:var(--font-mono);">#{{ myNumber || '--' }}</b></span>
                     <button v-if="mySlayerUsable" class="btn btn-sm" style="border-color:#e8b23c;color:#e8b23c;" @click="openSlayerDialog" title="猎手技能：射杀一名玩家，命中恶魔则其死亡">🏹 开枪</button>
-                    <button class="btn btn-ghost btn-sm" @click="infoDialog=true">📜 我的信息</button>
                 </template>
-                <template v-else>
-                    <span class="tag tag-yellow">👁️ 上帝视角观战中</span>
-                </template>
-                <button class="btn btn-sm" @click="toggleLayout" :title="layoutMode === 'list' ? '切换为环形座位' : '切换为列表'">
-                    {{ layoutMode === 'list' ? '⭕ 环形视图' : '☰ 列表视图' }}
-                </button>
                 <template v-if="isHost && view==='game' && !watchMode">
                     <button v-if="game && game.phase !== 'night' && game.phase !== 'nomination'" class="btn btn-primary btn-sm" @click="nextPhase">推进阶段</button>
                     <button v-if="game && game.phase === 'night'" class="btn btn-sm" disabled style="opacity:0.5;">🌙 夜晚自动推进中</button>
@@ -234,77 +267,233 @@
                     <button class="btn btn-danger btn-sm" @click="endGame">结束对局</button>
                 </template>
                 <template v-if="isHost && view==='game' && watchMode">
-                    <span class="tag tag-yellow">⚔️ 斗蛐蛐自动进行中</span>
                     <button class="btn btn-danger btn-sm" @click="endGame">结束对局</button>
                 </template>
             </div>
         </div>
         <div class="main">
-            <!-- 左：玩家 -->
-            <div class="card side-col" style="width:270px;flex-shrink:0;display:flex;flex-direction:column;padding:20px;min-height:0;">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-                    <span class="title-md">玩家</span>
-                    <span class="label-mono" style="font-size:10px;">{{ aliveCount }} ALIVE</span>
-                </div>
-                <div v-if="layoutMode === 'list'" class="scroll-area">
-                    <div v-for="p in sortedPlayers" :key="p.number" class="player"
-                         :class="{ dead: !p.alive, 'player-clickable': !watchMode && p.number !== myNumber && (game && (game.phase === 'private_chat' || (game.phase === 'nomination' && p.alive))) }"
-                         :title="!watchMode && p.number !== myNumber && game && game.phase === 'private_chat' ? '点击发起私聊邀请（死亡玩家也可私聊）' : (p.alive && p.number !== myNumber && game && game.phase === 'nomination' ? '点击提名该玩家' : '')"
-                         @click="clickPlayer(p)">
-                        <span class="player-num">#{{ p.number }}</span>
-                        <span class="player-name">{{ p.number === myNumber ? '你' : (p.is_ai ? (p.ai_model || 'AI 玩家') : p.username) }}</span>
-                        <span v-if="watchMode" class="tag tag-yellow">{{ p.role === 'drunk' ? '酒鬼' : p.role_name }}</span>
-                        <span v-if="!watchMode && guessLabels[p.number]" class="tag tag-dim" :title="'你的猜测标注'">猜:{{ guessLabels[p.number] }}</span>
-                        <span class="player-status" :class="p.alive ? 'alive' : 'dead'">{{ p.alive ? '存活' : '死亡' }}</span>
+            <!-- 中：魔典围桌 -->
+            <div class="card pbp-table" style="flex:1.6;display:flex;flex-direction:column;padding:0;min-height:0;position:relative;overflow:hidden;">
+                <!-- 左上配板 -->
+                <div class="pbp-comp">
+                    <div class="r1">
+                        <span class="c1">{{ teamCounts.townsfolk }} 民</span>
+                        <span class="c2">{{ teamCounts.outsider }} 外</span>
+                        <span class="c3">{{ teamCounts.minion }} 爪</span>
+                        <span class="c4">{{ teamCounts.demon }} 恶</span>
                     </div>
+                    <div class="r2"><span>👥 {{ sortedPlayers.length }}</span><span>❤ {{ aliveCount }}</span></div>
                 </div>
-                <div v-else id="circle-area" class="circle-area">
-                    <div v-for="p in circlePlayers" :key="'c'+p.number" class="circle-seat"
-                         :class="{ dead: !p.alive }"
-                         :style="{ left: p.x + 'px', top: p.y + 'px' }">
-                        <div v-if="p.alive" class="circle-status alive-dot"></div>
-                        <div v-else class="circle-status">💀</div>
-                        <div class="circle-num">#{{ p.number }}</div>
-                        <div v-if="watchMode" class="circle-role">{{ p.role === 'drunk' ? '酒鬼' : p.role_name }}</div>
-                    </div>
-                    <div class="circle-center">
-                        <div style="font-size:20px;">🌘</div>
-                        <div style="font-size:11px;color:#a5aef0;font-weight:700;">{{ aliveCount }} 存活</div>
-                        <div v-if="game" style="font-size:9px;color:#8b93a7;">{{ phaseLabel }}</div>
-                    </div>
+                <!-- 左上：夜晚行动顺序进度条（仅电子斗蛐蛐上帝视角：会暴露当前角色，真人对局不下发） -->
+                <div v-if="nightInfo && watchMode" class="pbp-night-progress">
+                    <div class="np-head"><span>🌙 夜晚行动</span><span class="np-step">{{ nightInfo.step }} / {{ nightInfo.total }}</span></div>
+                    <div class="np-role">{{ nightInfo.role_name }}</div>
+                    <div class="np-bar"><div class="np-fill" :style="{ width: ((nightInfo.step / (nightInfo.total || 1)) * 100) + '%' }"></div></div>
                 </div>
-                <div class="hint" style="margin-top:auto;padding-top:14px;">
-                    <template v-if="watchMode">⚔️ 斗蛐蛐：全流程自动进行<br>👁️ 侧栏可查看私聊与技能</template>
-                    <template v-else>夜晚 → 黎明 → 私聊 → 公聊 → 提名<br>房主控制昼夜阶段推进</template>
+                <!-- 提名冷却 → 进入黑夜倒计时（醒目） -->
+                <div v-if="nightCountdown > 0" class="night-countdown" @mousedown="startCdDrag"
+                     :style="cdPos.set ? { left: cdPos.x + 'px', top: cdPos.y + 'px', transform: 'none', margin: 0 } : {}">
+                    <div class="nc-title">{{ nightCountdownMode === 'night' ? '🌙 即将进入黑夜' : '⚖️ 提名结算中' }}</div>
+                    <div class="nc-sub">
+                        {{ nightCountdownMode === 'night' ? '无人提名' : '无人继续提名' }} ·
+                        <b>{{ nightCountdown }}</b> 秒后{{ nightCountdownMode === 'night' ? '天黑' : '结算处决并天黑' }}
+                    </div>
+                    <div class="nc-bar"><div class="nc-fill" :style="{ width: nightCountdownPct + '%' }"></div></div>
+                    <button v-if="isHost" class="btn btn-sm nc-skip" @click="endNomination">立即天黑</button>
+                </div>
+                <div v-else-if="nomIdleLeft > 0" class="nom-idle-hint">
+                    ⏳ 还有 <b>{{ nomIdleLeft }}</b> 秒可提名 · 无人提名将进入 10 秒天黑倒计时
+                </div>
+                <!-- 中央剧本 -->
+                <div class="pbp-script">
+                    <div class="name">暗流涌动</div>
+                    <div class="en">TROUBLE BREWING</div>
+                    <div class="day">DAY {{ game ? game.day + 1 : 1 }} · {{ phaseLabel }}</div>
+                </div>
+                <!-- 座位 -->
+                <div id="circle-area" class="circle-area pbp-circles" style="flex:1;height:auto;min-height:0;">
+                    <div v-for="p in circlePlayers" :key="'c'+p.number" class="pbp-seat" :class="{ dead: !p.alive }"
+                         :style="{ left: p.x + 'px', top: p.y + 'px' }"
+                         :title="!watchMode && p.number !== myNumber && game && game.phase === 'private_chat' ? '左键发起私聊 · 右键标注' : (p.alive && p.number !== myNumber && game && game.phase === 'nomination' ? '左键提名 · 右键标注' : '右键标注')"
+                         @click="clickPlayer(p)"
+                         @contextmenu.prevent="!watchMode && openGuessMenu(p)">
+                        <div class="pbp-rems">
+                            <span v-if="p.drunk" class="pbp-rem drunk">醉</span>
+                            <span v-if="game && game.active_vote && game.active_vote.target === p.number" class="pbp-rem nom">提</span>
+                            <span v-if="!p.alive" class="pbp-rem dead">☠</span>
+                        </div>
+                        <div class="pbp-token">
+                            <div class="pbp-ring"></div>
+                            <img v-if="p.role" class="pbp-role-img" :src="roleIcon(p.role)" alt="">
+                            <img v-else-if="guessLabels[p.number] && guessLabels[p.number].role" class="pbp-role-img pbp-guess-img"
+                                 :src="roleIcon(guessLabels[p.number].role)" :title="'你的标注'" alt="">
+                            <svg class="pbp-cname" viewBox="0 0 96 96">
+                                <defs><path :id="'curve'+p.number" d="M 14 60 C 14 98, 82 98, 82 60" /></defs>
+                                <text font-size="12" fill="#5a4a30" font-family="Noto Serif SC,serif" font-weight="700"><textPath :href="'#curve'+p.number" startOffset="50%" text-anchor="middle">{{ p.role === 'drunk' ? '酒鬼' : p.role_name }}</textPath></text>
+                            </svg>
+                        </div>
+                        <div class="pbp-seat-label"><span class="no">{{ p.number }}.</span><span class="nm">{{ p.number === myNumber ? '你' : (p.is_ai ? 'AI' : p.username) }}</span></div>
+                        <div class="pbp-marks" v-if="guessLabels[p.number]">
+                            <span v-if="guessLabels[p.number].team" class="pbp-mark" :class="guessLabels[p.number].team === 'good' ? 'good' : 'evil'">{{ guessLabels[p.number].team === 'good' ? '善' : '恶' }}</span>
+                            <span v-if="guessLabels[p.number].susp" class="pbp-mark" :class="guessLabels[p.number].susp === 'suspect' ? 'suspect' : 'trust'">{{ guessLabels[p.number].susp === 'suspect' ? '疑' : '信' }}</span>
+                        </div>
+                    </div>
                 </div>
             </div>
-            <!-- 右：聊天面板（私聊模式时整体切换为私聊对话） -->
+            <!-- 右：聊天面板（公聊 / 私聊 / 记录 三标签，与电子斗蛐蛐一致） -->
             <div class="card spotlight" style="flex:1;display:flex;flex-direction:column;padding:20px;min-height:0;">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-                    <span class="title-md" :style="activePrivateTarget ? 'color:#a5aef0;' : ''">
-                        {{ activePrivateTarget ? '🔒 私聊 #' + activePrivateTarget : (game && game.phase === 'night' ? '🌙 黑夜' : (game && game.active_vote ? '⚖️ 辩论' : '公聊')) }}
-                    </span>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                    <span class="title-md" :style="activePrivateTarget ? 'color:#a5aef0;' : ''">{{ panelTitle }}</span>
                     <span style="display:flex;align-items:center;gap:8px;">
-                        <span v-if="game && game.phase === 'night' && !activePrivateTarget" class="tag">说书人夜间行动</span>
-                        <span v-if="game && game.active_vote && !game.active_vote.vote_deadline && !activePrivateTarget" class="tag tag-red">
+                        <span v-if="game && game.phase === 'night' && !watchMode && gameTab === 'public'" class="tag">说书人夜间行动</span>
+                        <span v-if="game && game.active_vote && !game.active_vote.vote_deadline && !watchMode && gameTab === 'public'" class="tag tag-red">
                             #{{ game.active_vote.from }} 提名 #{{ game.active_vote.target }} · 仅双方可发言
                         </span>
-                        <button v-if="activePrivateTarget" class="btn btn-sm" @click="exitPrivateChat">← 返回公聊</button>
-                        <span class="label-mono" style="font-size:10px;">{{ activePrivateTarget ? 'PRIVATE' : 'TOWN SQUARE' }}</span>
+                        <button v-if="!watchMode && gameTab === 'private' && activePrivateTarget" class="btn btn-sm" @click="exitPrivateChat">← 返回会话列表</button>
+                        <span class="label-mono" style="font-size:10px;">{{ watchMode ? 'SPECTATOR' : (gameTab === 'story' ? 'MY NOTES' : (gameTab === 'private' ? 'PRIVATE' : 'TOWN SQUARE')) }}</span>
                     </span>
                 </div>
+                <!-- 右栏标签：公聊 / 私聊 / 记录（普通对局与电子斗蛐蛐共用一套） -->
+                <div style="display:flex;gap:4px;margin-bottom:10px;flex-shrink:0;overflow-x:auto;padding-bottom:2px;">
+                    <span class="pbp-tab" :class="{ on: (watchMode ? watchTab : gameTab) === 'public' }"
+                          @click="switchTab('public')">💬 公聊</span>
+                    <span class="pbp-tab" :class="{ on: (watchMode ? watchTab : gameTab) === 'private' }"
+                          @click="switchTab('private')">🔒 私聊<span v-if="!watchMode && privateIncoming" style="color:#e8b23c;"> ●</span></span>
+                    <span class="pbp-tab" :class="{ on: (watchMode ? watchTab : gameTab) === 'story' }"
+                          @click="switchTab('story')">📜 {{ watchMode ? '说书人信息' : '我的笔记' }}</span>
+                    <span v-if="!watchMode" class="pbp-tab" :class="{ on: gameTab === 'nightorder' }"
+                          @click="switchTab('nightorder')">🌙 夜晚顺序</span>
+                    <span class="pbp-tab" :class="{ on: (watchMode ? watchTab : gameTab) === 'roles' }"
+                          @click="switchTab('roles')">📖 角色技能</span>
+                </div>
                 <!-- 私聊邀请横幅（未进入私聊时显示） -->
-                <div v-if="privateIncoming && !activePrivateTarget && privatePhase" class="friend-item"
-                     style="margin-bottom:10px;border-color:rgba(94,106,210,0.5);">
-                    <span class="name">📨 #{{ privateIncoming.from_number }} 邀请你私聊</span>
-                    <div class="actions">
+                <div v-if="privateIncoming && !activePrivateTarget && privatePhase" class="invite-card">
+                    <div class="ic-head">
+                        <span class="ic-title">📨 私聊邀请</span>
+                        <span class="ic-badge">待回应</span>
+                    </div>
+                    <div class="ic-body">
+                        <span class="ic-num">{{ privateIncoming.from_number }}</span>
+                        <span class="ic-who"><b>{{ nameOf(privateIncoming.from_number) }}</b> 想和你私下聊聊</span>
+                    </div>
+                    <div class="ic-actions">
                         <button class="btn btn-primary btn-sm" @click="acceptPrivate">接受</button>
                         <button class="btn btn-sm" @click="declinePrivate">拒绝</button>
                     </div>
                 </div>
-                <div id="game-msgs" class="scroll-area">
-                    <!-- 私聊模式：只显示与该玩家的私聊对话，公聊消息隔离 -->
-                    <template v-if="activePrivateTarget">
+                <div id="game-msgs" class="scroll-area" v-show="watchMode ? watchTab === 'public' : gameTab === 'public'">
+                    <div v-for="m in visibleMsgs" :key="m.id" v-show="!m.voteCard && !m.nominateCard && !m.nightTip" class="msg" :class="{ system: m.system, 'slayer-declare': isSlayerDecl(m), 'nominate-event': m.system && !m.voteResultCard && /提名|处决|投票结果|投票结束|被处决|被投出/.test(m.content) }">
+                        <!-- 投票结果卡片（醒目） -->
+                        <div v-if="m.voteResultCard" class="vote-result-card">
+                            <div class="vr-head">
+                                <span class="vr-title">⚖️ 投票结果</span>
+                                <span class="vr-pair"><b>#{{ m.voteResultCard.from }}</b><i>提名</i><b>#{{ m.voteResultCard.target }}</b></span>
+                            </div>
+                            <div class="vr-stats two">
+                                <div class="vr-stat yes"><span class="n">{{ m.voteResultCard.yes }}</span><span class="l">赞成</span></div>
+                                <div class="vr-stat unvoted"><span class="n">{{ m.voteResultCard.unvotedNums.length }}</span><span class="l">未投</span></div>
+                            </div>
+                            <div class="vr-chips" v-if="m.voteResultCard.yesNums.length || m.voteResultCard.unvotedNums.length">
+                                <span class="vr-chip" v-for="n in m.voteResultCard.yesNums" :key="'vy'+n">#{{ n }}</span>
+                                <span class="vr-chip dim" v-for="n in m.voteResultCard.unvotedNums" :key="'vu'+n">#{{ n }}</span>
+                            </div>
+                            <div v-if="m.voteResultCard.myUnvoted" class="vr-exec safe">🕒 你未投票，本票不计入赞成</div>
+                            <div v-else-if="m.voteResultCard.executed" class="vr-exec">🔪 #{{ m.voteResultCard.target }} 被处决</div>
+                            <div v-else class="vr-exec safe">🗳️ 处决结果在提名结束时统一判定</div>
+                        </div>
+                        <!-- 普通消息 -->
+                        <template v-else>
+                            <span v-if="m.system" class="num" style="color:#e6c07b;">📢</span>
+                            <span v-else class="num" :class="{ self: m.number === myNumber }">#{{ m.number }}{{ m.username ? ' ' + m.username : '' }}</span>
+                            <span v-if="isSlayerDecl(m)" class="slayer-badge">🔫 猎手声明</span>
+                            <template v-if="m.system && /提名|处决|投票结果|投票结束|被处决|被投出/.test(m.content)">
+                                <span class="nominate-icon">⚔️</span>
+                                <span class="nominate-head">{{ nominateHead(m.content) }}</span>
+                                <span v-if="nominateReason(m.content)" class="nominate-reason">{{ nominateReason(m.content) }}</span>
+                            </template>
+                            <template v-else>{{ m.content }}</template>
+                        </template>
+                    </div>
+                    <!-- 交互卡片（投票）：跟随时间轴显示在最新消息下方；夜晚行动卡片在「私聊」标签里 -->
+                    <div v-if="!watchMode && activeCardType === 'voteCard'" class="vote-live-card" :class="{ 'is-done': activeCard.voteCard.done }">
+                        <div class="vl-head">
+                            <span class="vl-title">⚖️ 投票进行中</span>
+                            <span class="vl-pair"><b>#{{ activeCard.voteCard.from }}</b><i>提名</i><b>#{{ activeCard.voteCard.target }}</b></span>
+                        </div>
+                        <div v-if="activeCard.voteCard.done" class="vl-state">投票已结束，等待说书人结算…</div>
+                        <div v-else-if="activeCard.voteCard.isParty" class="vl-state warn">你是辩论双方之一，本轮不能投票</div>
+                        <template v-else>
+                            <div class="vl-timer">
+                                <span class="vl-secs">{{ activeCard.voteCard.left }}</span>
+                                <span class="vl-unit">秒</span>
+                                <div class="vl-bar">
+                                    <div class="vl-fill" :style="{ width: Math.max(0, Math.min(100, (activeCard.voteCard.left / (activeCard.voteCard.total || 20)) * 100)) + '%' }"></div>
+                                </div>
+                            </div>
+                            <div class="vl-actions">
+                                <button class="btn btn-primary btn-sm" @click="castVote(activeCard.voteCard.mine ? 'abstain' : 'yes')">
+                                    {{ activeCard.voteCard.mine ? '✓ 已投赞成 · 点击取消' : '✓ 投 赞 成' }}
+                                </button>
+                                <span class="vl-hint">不投就留空（再点一次可取消），倒计时结束自动计为未投</span>
+                            </div>
+                        </template>
+                    </div>
+                    <div v-if="!visibleMsgs.length && !watchMode && activeCardType !== 'nightTip' && activeCardType !== 'voteCard'" class="hint" style="text-align:center;padding:40px 0;">
+                        {{ game && game.phase === 'night' ? '黑夜静谧，等待说书人的行动指令…' : '夜色渐浓，等待第一句发言…' }}
+                    </div>
+                </div>
+                <!-- 普通对局·私聊（会话列表 ↔ 对话；夜晚行动选择卡片也在这里） -->
+                <div v-if="!watchMode && gameTab === 'private'" class="scroll-area" style="flex:1;min-height:0;">
+                    <!-- 夜晚行动选择卡片（真人角色技能） -->
+                    <div v-if="activeCardType === 'nightTip'" class="choice-card"
+                         :class="{ 'is-done': activeCard.nightTip.done, 'is-expired': activeCard.nightTip.expired }">
+                        <div class="cc-head">
+                            <span class="cc-title">🔮 {{ activeCard.nightTip.role_name }} · 夜晚行动</span>
+                            <span class="cc-badge" :class="activeCard.nightTip.done ? 'ok' : (activeCard.nightTip.expired ? 'bad' : 'wait')">
+                                {{ activeCard.nightTip.done ? '已提交 ✓' : (activeCard.nightTip.expired ? '已超时' : '待选择') }}
+                            </span>
+                        </div>
+                        <div class="cc-sub" v-if="activeCard.nightTip.done">已提交，等待夜晚推进…</div>
+                        <div class="cc-sub" v-else-if="activeCard.nightTip.expired">已超时，系统自动执行</div>
+                        <div class="cc-sub" v-else>
+                            请选择 {{ activeCard.nightTip.max_targets }} 名目标
+                            <span class="cc-timer">⏱ {{ activeCard.nightTip.left }} 秒</span>
+                        </div>
+                        <div class="cc-skill" v-if="activeCard.nightTip.skill">{{ activeCard.nightTip.skill }}</div>
+                        <div class="cc-targets" v-if="!activeCard.nightTip.done && !activeCard.nightTip.expired">
+                            <button v-for="n in activeCard.nightTip.targets" :key="'t'+activeCard.id+'-'+n"
+                                    class="cc-target" :class="{ on: activeCard.nightTip.selected.includes(n) }"
+                                    :title="nameOf(n)"
+                                    @click="toggleTipTarget(activeCard, n)">{{ n }}</button>
+                        </div>
+                        <div class="cc-picked" v-if="!activeCard.nightTip.done && !activeCard.nightTip.expired && activeCard.nightTip.selected.length">
+                            已选：<span v-for="n in activeCard.nightTip.selected" :key="'sp'+n">#{{ n }} {{ nameOf(n) }}</span>
+                        </div>
+                        <div class="cc-actions" v-if="!activeCard.nightTip.done && !activeCard.nightTip.expired">
+                            <button class="btn btn-primary btn-sm"
+                                    :disabled="activeCard.nightTip.selected.length !== activeCard.nightTip.max_targets"
+                                    @click="submitTipChoice(activeCard)">
+                                确认选择（{{ activeCard.nightTip.selected.length }}/{{ activeCard.nightTip.max_targets }}）
+                            </button>
+                            <span class="cc-hint">也可直接输入编号，如 2 5</span>
+                        </div>
+                    </div>
+                    <template v-if="!activePrivateTarget">
+                        <div v-for="n in privatePartners" :key="'pp'+n" class="pbp-sess" @click="openPrivateConversation(n)">
+                            <div style="display:flex;justify-content:space-between;font-size:13px;">
+                                <b style="color:#e7c899;">🔒 #{{ n }} {{ nameOf(n) }}</b>
+                                <span class="hint">{{ (privateChats[n] || []).length }} 条</span>
+                            </div>
+                            <div style="font-size:12px;color:#c9cfdd;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ lastPrivateMsg(n) }}</div>
+                        </div>
+                        <div v-if="!privatePartners.length" class="hint" style="text-align:center;padding:34px 12px;line-height:2;">
+                            {{ privatePhase ? '私聊阶段：点击左侧圆盘上的座位发起私聊' : '尚未建立私聊会话' }}
+                        </div>
+                        <div v-if="privateInviteWaiting" class="hint" style="text-align:center;padding-top:8px;">
+                            已向 #{{ privateInviteWaiting }} 发出邀请，等待对方接受…
+                        </div>
+                    </template>
+                    <template v-else>
                         <div v-for="(pm, idx) in activePrivateChats" :key="'pm'+idx" class="msg">
                             <span class="num" :style="pm.mine ? 'color:#7ecb9c;' : 'color:#a5aef0;'">
                                 #{{ pm.from_number }}{{ pm.mine ? '（我）' : ' ' + nameOf(pm.from_number) }}:
@@ -315,131 +504,105 @@
                             私聊已建立，开始对话吧（消息不会进入公聊）
                         </div>
                     </template>
-                    <template v-else>
-                    <div v-for="m in visibleMsgs" :key="m.id" class="msg" :class="{ system: m.system, 'slayer-declare': isSlayerDecl(m) }">
-                        <span v-if="m.system" class="num" style="color:#e6c07b;">📢</span>
-                        <span v-else class="num" :class="{ self: m.number === myNumber }">#{{ m.number }}{{ m.username ? ' ' + m.username : '' }}</span>
-                        <span v-if="isSlayerDecl(m)" class="slayer-badge">🔫 猎手声明</span>
-                        {{ m.content }}
-                    </div>
-                    <!-- 交互卡片（夜晚行动/投票）：跟随时间轴显示在最新消息下方，不置顶；观战房主不显示 -->
-                    <div v-if="!watchMode && activeCardType === 'nightTip'" class="night-tip-box"
-                         :class="{ 'tip-done': activeCard.nightTip.done, 'tip-expired': activeCard.nightTip.expired }"
-                         style="margin:12px 0;border-color:#e8b23c;">
-                        <div class="card-title">
-                            【系统卡片｜{{ activeCard.nightTip.role_name }}行动】
-                            <span v-if="activeCard.nightTip.done" class="tag tag-green" style="float:right;">已提交 ✓</span>
-                            <span v-else-if="activeCard.nightTip.expired" class="tag tag-dim" style="float:right;">已超时</span>
-                            <span v-else class="tag tag-yellow" style="float:right;">待操作</span>
-                        </div>
-                        <div class="body-text" style="margin-bottom:6px;">
-                            请选择 {{ activeCard.nightTip.max_targets }} 名目标
-                            <span v-if="activeCard.nightTip.done" style="color:#7ecb9c;">（已提交 ✓）</span>
-                            <span v-else-if="activeCard.nightTip.expired" style="color:#ee9aa4;">（已超时，系统自动执行）</span>
-                            <span v-else class="tag tag-yellow" style="margin-left:8px;">⏱ {{ activeCard.nightTip.left }} 秒</span>
-                        </div>
-                        <div v-if="!activeCard.nightTip.done && !activeCard.nightTip.expired" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
-                            <button v-for="n in activeCard.nightTip.targets" :key="'t'+activeCard.id+'-'+n"
-                                    class="btn btn-sm"
-                                    :class="{ 'btn-primary': activeCard.nightTip.selected.includes(n) }"
-                                    @click="toggleTipTarget(activeCard, n)">#{{ n }}</button>
-                        </div>
-                        <div v-if="!activeCard.nightTip.done && !activeCard.nightTip.expired">
-                            <button class="btn btn-primary btn-sm" style="margin-right:8px;"
-                                    :disabled="activeCard.nightTip.selected.length !== activeCard.nightTip.max_targets"
-                                    @click="submitTipChoice(activeCard)">
-                                确认选择（{{ activeCard.nightTip.selected.length }}/{{ activeCard.nightTip.max_targets }}）
-                            </button>
-                            <span class="hint">也可在输入框输入编号提交，如：2 5</span>
-                        </div>
-                    </div>
-                    <div v-if="!watchMode && activeCardType === 'voteCard'" class="night-tip-box" style="margin:12px 0;border-color:#a5aef0;">
-                        <div class="card-title">【系统卡片｜投票】#{{ activeCard.voteCard.from }} 提名 #{{ activeCard.voteCard.target }}</div>
-                        <div class="body-text" style="margin-bottom:6px;">
-                            <span v-if="activeCard.voteCard.done" style="color:#7ecb9c;">投票已结束</span>
-                            <span v-else-if="activeCard.voteCard.isParty" style="color:#ee9aa4;">你是辩论双方之一，不能投票</span>
-                            <span v-else>
-                                <span class="tag tag-yellow" style="margin-right:8px;">⏱ {{ activeCard.voteCard.left }} 秒</span>
-                                可反复切换投票/取消
-                            </span>
-                        </div>
-                        <div v-if="!activeCard.voteCard.done && !activeCard.voteCard.isParty" style="display:flex;gap:8px;">
-                            <button class="btn btn-sm" :class="{ 'btn-primary': activeCard.voteCard.mine }" @click="castVote('yes')">
-                                {{ activeCard.voteCard.mine ? '✓ 已投票（可取消）' : '投 票' }}
-                            </button>
-                            <button class="btn btn-sm" @click="castVote('abstain')">取消投票</button>
-                        </div>
-                    </div>
-                    <div v-if="!visibleMsgs.length && !watchMode && activeCardType !== 'nightTip' && activeCardType !== 'voteCard'" class="hint" style="text-align:center;padding:40px 0;">
-                        {{ game && game.phase === 'night' ? '黑夜静谧，等待说书人的行动指令…' : '夜色渐浓，等待第一句发言…' }}
-                    </div>
-                    </template>
                 </div>
-                <div v-if="atMenuVisible && !activePrivateTarget" class="night-tip-box" style="margin-top:8px;padding:8px;border-color:#a5aef0;">
+                <!-- 普通对局·我的笔记：自己写推理 + 说书人发给你的信息 -->
+                <div v-if="!watchMode && gameTab === 'story'" class="scroll-area" style="flex:1;min-height:0;">
+                    <div class="label-mono" style="margin-bottom:6px;">✏️ 我的笔记（自动保存）</div>
+                    <textarea v-model="myNotesText" @input="saveMyNotes" rows="7"
+                              placeholder="记下你的推理、怀疑对象、身份声称、投票计划…"
+                              style="width:100%;resize:vertical;margin-bottom:16px;padding:10px 12px;border-radius:8px;line-height:1.75;
+                                     background:rgba(0,0,0,.45);border:1px solid rgba(201,162,39,.25);color:#e9dfc8;
+                                     font-family:'Noto Serif SC',serif;font-size:12.5px;outline:none;"></textarea>
+                    <div class="label-mono" style="margin-bottom:6px;">📜 说书人给我的信息</div>
+                    <div v-for="(st, i) in myNotes" :key="'my'+i" style="font-size:12.5px;padding:6px 0;border-bottom:1px dashed rgba(201,162,39,.12);color:#c9cfdd;">
+                        <b style="color:#7ecb9c;">📜</b> <span style="margin-left:4px;">{{ st }}</span>
+                    </div>
+                    <div v-if="!myNotes.length" class="hint" style="text-align:center;padding:20px 0;">还没有收到说书人信息…</div>
+                </div>
+                <!-- 夜晚行动顺序表 -->
+                <div v-if="!watchMode && gameTab === 'nightorder'" class="scroll-area" style="flex:1;min-height:0;">
+                    <div class="label-mono" style="margin-bottom:6px;">🌙 首夜行动顺序</div>
+                    <div class="order-list">
+                        <div v-for="(r, i) in scriptInfo.night_first" :key="'nf'+r.key" class="order-row">
+                            <span class="order-no">{{ i + 1 }}</span>
+                            <img v-if="hasRoleIcon(r.key)" class="order-icon" :src="roleIcon(r.key)" alt="">
+                            <span class="order-name">{{ r.name }}</span>
+                        </div>
+                    </div>
+                    <div class="label-mono" style="margin:16px 0 6px;">🌙 其他夜晚顺序</div>
+                    <div class="order-list">
+                        <div v-for="(r, i) in scriptInfo.night_other" :key="'no'+r.key" class="order-row">
+                            <span class="order-no">{{ i + 1 }}</span>
+                            <img v-if="hasRoleIcon(r.key)" class="order-icon" :src="roleIcon(r.key)" alt="">
+                            <span class="order-name">{{ r.name }}</span>
+                        </div>
+                    </div>
+                    <div v-if="!scriptInfo.night_first.length" class="hint" style="padding:20px 0;">加载中…</div>
+                </div>
+                <!-- 角色技能表 -->
+                <div v-if="(watchMode ? watchTab : gameTab) === 'roles'" class="scroll-area" style="flex:1;min-height:0;">
+                    <div v-for="tm in ['townsfolk','outsider','minion','demon']" :key="'tm'+tm">
+                        <div class="label-mono" style="margin:8px 0 6px;">{{ teamLabel(tm) }}</div>
+                        <div v-for="r in scriptInfo.roles.filter(x => x.team === tm)" :key="'role'+r.key" class="role-row">
+                            <img class="role-row-icon" :src="roleIcon(r.key)" alt="">
+                            <div class="role-row-body">
+                                <div class="role-row-head">
+                                    <b>{{ r.name }}</b>
+                                    <span class="role-team" :class="tm">{{ teamLabel(tm) }}</span>
+                                </div>
+                                <div class="role-ability">{{ r.ability }}</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div v-if="!scriptInfo.roles.length" class="hint" style="padding:20px 0;">加载中…</div>
+                </div>
+                <!-- 观战·私聊会话 -->
+                <div v-if="watchMode && watchTab === 'private'" class="scroll-area" style="flex:1;min-height:0;">
+                    <div v-if="!watchActiveSession">
+                        <div v-for="sess in watchSessions" :key="sess.key" class="pbp-sess" @click="openWatchSession(sess)">
+                            <div style="display:flex;justify-content:space-between;font-size:13px;">
+                                <b style="color:#e7c899;">#{{ sess.a }} ↔ #{{ sess.b }}</b>
+                                <span class="hint">{{ sess.msgs.length }} 条</span>
+                            </div>
+                            <div style="font-size:12px;color:#c9cfdd;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ sess.msgs[sess.msgs.length-1].content }}</div>
+                        </div>
+                        <div v-if="!watchSessions.length" class="hint" style="text-align:center;padding:30px 0;">等待私聊…</div>
+                    </div>
+                    <div v-else>
+                        <button class="btn btn-sm" style="margin-bottom:8px;" @click="openWatchSession(null)">← 返回会话列表</button>
+                        <div class="label-mono" style="margin-bottom:6px;">{{ watchNameOf(watchActiveMsgs[0].from_number) }} ↔ {{ watchNameOf(watchActiveMsgs[0].to_number) }}</div>
+                        <div v-for="(pm, i) in watchActiveMsgs" :key="'wm'+i" style="font-size:13px;padding:7px 0;border-bottom:1px dashed #2a2f3c;">
+                            <b :style="'color:' + (i % 2 ? '#7ecb9c' : '#e7c899') + ';'">#{{ pm.from_number }}</b>
+                            <div style="color:#c9cfdd;margin-top:2px;line-height:1.5;">{{ pm.content }}</div>
+                        </div>
+                        <button class="btn btn-sm" style="margin-top:12px;width:100%;" @click="openWatchSession(null)">↑ 返回会话列表</button>
+                    </div>
+                </div>
+                <!-- 观战·说书人记录（按时间顺序） -->
+                <div v-if="watchMode && watchTab === 'story'" class="scroll-area" style="flex:1;min-height:0;">
+                    <div v-for="(st, i) in watchStories" :key="'ws'+i" style="font-size:12px;padding:5px 0;border-bottom:1px dashed #2a2f3c;">
+                        <b v-if="st.number !== 0 && st.number !== '0'" style="color:#e8b23c;">#{{ st.number }}</b>
+                        <b v-else style="color:#7ecb9c;">📢 公共</b>
+                        <span class="pbp-story-day">D{{ (st.day || 0) + 1 }}</span>
+                        <span style="color:#c9cfdd;margin-left:4px;">{{ st.content }}</span>
+                    </div>
+                    <div v-if="!watchStories.length" class="hint" style="text-align:center;padding:30px 0;">等待对局事件…</div>
+                </div>
+                <div v-if="atMenuVisible && !activePrivateTarget && (!watchMode && gameTab === 'public')" class="night-tip-box" style="margin-top:8px;padding:8px;border-color:#a5aef0;">
                     <div class="hint" style="margin-bottom:6px;">@ 提及玩家（点击插入）</div>
                     <div style="display:flex;flex-wrap:wrap;gap:6px;">
                         <button v-for="p in sortedPlayers.filter(x => x.number !== myNumber)" :key="'at'+p.number"
                                 class="btn btn-sm" @click="insertAt(p)">#{{ p.number }}</button>
                     </div>
                 </div>
-                <div v-if="!watchMode" style="display:flex;gap:10px;margin-top:14px;">
+                <div v-if="!watchMode && (gameTab === 'public' || (gameTab === 'private' && activePrivateTarget))" style="display:flex;gap:10px;margin-top:14px;">
                     <input class="input" v-model="gameChatText" maxlength="500"
                            :disabled="!canSpeakNow"
-                           :placeholder="activePrivateTarget ? '私聊 #' + activePrivateTarget + '，回车发送（仅对方可见）' : (game && game.phase === 'night' ? '黑夜中，不可发言…' : (canSpeakNow ? '输入发言，回车发送（@ 可提及玩家）…' : '辩论中，仅提名者和被提名者可以发言'))"
+                           :placeholder="(gameTab === 'private' && activePrivateTarget) ? ('私聊 #' + activePrivateTarget + '，回车发送（仅对方可见）') : (game && game.phase === 'night' ? '黑夜中，不可发言…' : (canSpeakNow ? '输入发言，回车发送（@ 可提及玩家）…' : '辩论中，仅提名者和被提名者可以发言'))"
                            style="flex:1;" @keyup.enter="sendGameMsg" @input="onChatInput">
-                    <button class="btn" style="flex-shrink:0;" :disabled="!canSpeakNow"
-                            :style="recording ? 'border-color:#ee9aa4;color:#ee9aa4;' : ''"
-                            @click="startVoice(activePrivateTarget ? 'private' : 'game')" title="语音输入">{{ recording ? '🔴 停止' : '🎤' }}</button>
                     <button class="btn btn-primary" style="flex-shrink:0;"
                             :disabled="!canSpeakNow"
                             @click="sendGameMsg">发送</button>
-                </div>
-            </div>
-            <!-- 斗蛐蛐上帝视角侧栏：私聊会话（点击查看）+ 技能发动全量 -->
-            <div v-if="watchMode" class="card side-col" style="width:380px;flex-shrink:0;display:flex;flex-direction:column;padding:16px;min-height:0;gap:10px;">
-                <div style="flex:1;display:flex;flex-direction:column;min-height:0;">
-                    <span class="label-mono" style="margin-bottom:6px;">👁️ 上帝视角 · 私聊会话（点击查看）</span>
-                    <div class="scroll-area" style="flex:1;min-height:0;overflow-y:auto;">
-                        <div v-if="!watchActiveSession">
-                            <div v-for="sess in watchSessions" :key="sess.key"
-                                 class="btn" style="display:block;width:100%;text-align:left;margin-bottom:6px;"
-                                 @click="openWatchSession(sess)">
-                                <div style="font-size:13px;">
-                                    <b style="color:#a5aef0;">#{{ sess.a }} ↔ #{{ sess.b }}</b>
-                                    <span class="hint" style="float:right;">{{ sess.msgs.length }} 条</span>
-                                </div>
-                                <div style="font-size:12px;color:#c9cfdd;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                                    {{ sess.msgs[sess.msgs.length-1].content }}
-                                </div>
-                            </div>
-                            <div v-if="!watchSessions.length" class="hint">等待私聊…</div>
-                        </div>
-                        <div v-else>
-                            <button class="btn btn-sm" style="margin-bottom:8px;" @click="openWatchSession(null)">← 返回会话列表</button>
-                            <div class="label-mono" style="margin-bottom:6px;">
-                                {{ watchNameOf(watchActiveMsgs[0].from_number) }} ↔ {{ watchNameOf(watchActiveMsgs[0].to_number) }}
-                            </div>
-                            <div v-for="(pm, i) in watchActiveMsgs" :key="'wm'+i"
-                                 style="font-size:13px;padding:7px 0;border-bottom:1px dashed #2a2f3c;">
-                                <b :style="'color:' + (i % 2 ? '#7ecb9c' : '#a5aef0') + ';'">#{{ pm.from_number }}</b>
-                                <div style="color:#c9cfdd;margin-top:2px;line-height:1.5;">{{ pm.content }}</div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                <div style="flex:1;display:flex;flex-direction:column;min-height:0;">
-                    <span class="label-mono" style="margin-bottom:6px;">🌙 说书人记录（技能/提名/投票/处决/死亡）</span>
-                    <div class="scroll-area" style="flex:1;min-height:0;overflow-y:auto;">
-                        <div v-for="(num, key) in watchStories" :key="'ws'+key">
-                            <div v-for="(st, i) in num" :key="'wss'+i"
-                                 style="font-size:12px;padding:4px 0;border-bottom:1px dashed #2a2f3c;">
-                                <b v-if="key !== '0'" style="color:#e8b23c;">#{{ key }}</b>
-                                <b v-else style="color:#7ecb9c;">📢 公共</b>
-                                <span style="color:#c9cfdd;margin-left:4px;">{{ st }}</span>
-                            </div>
-                        </div>
-                        <div v-if="!Object.keys(watchStories).length" class="hint">等待对局事件…</div>
-                    </div>
                 </div>
             </div>
         </div>
@@ -496,29 +659,54 @@
         <div v-else class="hint">加载中…</div>
     </el-dialog>
 
-    <!-- 猜角色标注菜单 -->
-    <el-dialog :model-value="!!guessMenuFor" title="🔍 标注猜测角色" width="360px" :modal="true" :show-close="false" @close="guessMenuFor = null">
-        <div v-if="guessMenuFor" class="hint" style="margin-bottom:10px;">为 #{{ guessMenuFor.number }} 记录你的猜测（仅自己可见）</div>
-        <div style="display:flex;flex-wrap:wrap;gap:6px;">
-            <button v-for="r in ['小恶魔','投毒者','间谍','红唇女郎','男爵','酒鬼','陌客','圣徒','管家','洗衣妇','图书管理员','调查员','厨师','共情者','占卜师','送葬者','僧侣','守鸦人','贞洁者','猎手','士兵','镇长']"
-                    :key="'g'+r" class="btn btn-sm" @click="setGuess(r)">{{ r }}</button>
-            <button class="btn btn-sm" style="border-color:#ee9aa4;color:#ee9aa4;" @click="setGuess('clear')">清除标注</button>
+    <!-- 座位标注菜单（右键座位打开，仅自己可见） -->
+    <el-dialog :model-value="!!guessMenuFor" title="🔍 标注座位" width="500px" :show-close="false" @close="guessMenuFor = null">
+        <div v-if="guessMenuFor" class="hint" style="margin-bottom:12px;">
+            为 <b style="color:#e6c35c;">#{{ guessMenuFor.number }}</b>
+            {{ guessMenuFor.number === myNumber ? '（你自己）' : '' }} 标注，仅自己可见
         </div>
+        <template v-if="guessMenuFor">
+            <div class="mark-sec">
+                <span class="label-mono">阵营</span>
+                <button class="btn btn-sm" :class="{ 'btn-primary': markOf(guessMenuFor.number).team === 'good' }" @click="setMark('team','good')">善良</button>
+                <button class="btn btn-sm" :class="{ 'btn-primary': markOf(guessMenuFor.number).team === 'evil' }" @click="setMark('team','evil')">邪恶</button>
+            </div>
+            <div class="mark-sec">
+                <span class="label-mono">态度</span>
+                <button class="btn btn-sm" :class="{ 'btn-primary': markOf(guessMenuFor.number).susp === 'suspect' }" @click="setMark('susp','suspect')">怀疑</button>
+                <button class="btn btn-sm" :class="{ 'btn-primary': markOf(guessMenuFor.number).susp === 'trust' }" @click="setMark('susp','trust')">信任</button>
+            </div>
+            <div class="label-mono" style="margin:14px 0 8px;">认为 TA 是（点角色图标，直接显示在座位上）</div>
+            <div class="role-grid">
+                <button v-for="r in ALL_ROLES" :key="'g'+r.key" class="role-cell"
+                        :class="{ on: markOf(guessMenuFor.number).role === r.key }"
+                        :title="r.name" @click="setMark('role', r.key)">
+                    <img :src="roleIcon(r.key)" alt="">
+                    <span>{{ r.name }}</span>
+                </button>
+            </div>
+            <div style="margin-top:14px;display:flex;gap:8px;">
+                <button class="btn btn-danger btn-sm" @click="clearMark">清除标注</button>
+                <button class="btn btn-sm" @click="guessMenuFor = null">关闭</button>
+            </div>
+        </template>
     </el-dialog>
 
     <!-- 猎手开枪弹窗（真人玩家技能） -->
-    <el-dialog v-model="slayerDialog" title="🏹 猎手开枪" width="420px">
-        <div class="hint" style="margin-bottom:12px;">选择你要射杀的对象。命中恶魔则其当场死亡；不是恶魔则无事发生。子弹只有一颗！</div>
-        <div style="display:flex;flex-direction:column;gap:6px;max-height:40vh;overflow-y:auto;">
+    <el-dialog v-model="slayerDialog" title="🏹 猎手开枪" width="440px">
+        <div class="cc-sub" style="padding:0 0 10px;line-height:1.7;color:#a99f8a;">
+            选择你要射杀的对象：命中恶魔则其当场死亡，否则无事发生。子弹只有一颗。
+        </div>
+        <div class="cc-picklist">
             <button v-for="p in sortedPlayers.filter(x => x.alive && x.number !== myNumber)" :key="'sl'+p.number"
-                    class="btn" style="text-align:left;"
-                    :class="{ 'btn-primary': slayerTarget === p.number }"
+                    class="cc-pick" :class="{ on: slayerTarget === p.number }"
                     @click="slayerTarget = p.number">
-                #{{ p.number }} {{ p.is_ai ? (p.ai_model || 'AI 玩家') : p.username }}
+                <span class="cc-num">{{ p.number }}</span>
+                <span class="cc-name">{{ p.is_ai ? (p.ai_model || 'AI 玩家') : p.username }}</span>
             </button>
             <div v-if="!sortedPlayers.some(x => x.alive && x.number !== myNumber)" class="hint">没有可射杀的目标</div>
         </div>
-        <div style="margin-top:14px;display:flex;gap:8px;">
+        <div style="margin-top:16px;display:flex;gap:8px;">
             <button class="btn btn-primary" style="flex:1;" :disabled="!slayerTarget" @click="confirmSlayerShoot">🔫 开枪</button>
             <button class="btn" @click="slayerDialog = false">取消</button>
         </div>
@@ -528,36 +716,19 @@
     <el-dialog v-model="infoDialog" title="📜 说书人信息" width="480px">
         <div class="body-text" style="color:var(--fg);">
             <div class="tag" style="margin-bottom:14px;">我的角色：{{ myInfo.my_role }}（{{ teamName }}）</div>
-            <div v-for="(i, idx) in myInfo.infos" :key="'i'+idx" style="margin-bottom:6px;">{{ i }}</div>
-            <div v-for="(s, idx) in stories" :key="'s'+idx" style="margin-bottom:6px;">{{ s }}</div>
-            <div v-if="!myInfo.infos.length && !stories.length" class="hint">暂无说书人信息</div>
+            <div v-for="(i, idx) in myNotes" :key="'i'+idx" style="margin-bottom:6px;">{{ i }}</div>
+            <div v-if="!myNotes.length" class="hint">暂无说书人信息</div>
         </div>
     </el-dialog>
 
     <!-- 个人资料弹窗 -->
-    <el-dialog v-model="profileDialog" title="👤 个人资料" width="440px">
-        <div style="margin-bottom:12px;display:flex;align-items:center;gap:12px;">
-            <span style="font-size:40px;">{{ user ? user.avatar : '😀' }}</span>
-            <div>
-                <div style="font-size:15px;">{{ user ? user.username : '' }}</div>
-                <div v-if="user && user.title" style="color:#e8b23c;font-size:12px;">【{{ user.title }}】</div>
-            </div>
-        </div>
-        <div style="margin-bottom:10px;">
-            <input class="input" v-model="profileForm.username" placeholder="昵称（2-20字）" maxlength="20" style="width:100%;">
-        </div>
-        <div style="display:flex;gap:8px;margin-bottom:14px;">
-            <input class="input" v-model="profileForm.email" placeholder="邮箱" maxlength="60" style="flex:1;">
-            <input class="input" v-model="profileForm.phone" placeholder="电话" maxlength="20" style="flex:1;">
-        </div>
-        <button class="btn btn-primary btn-block" @click="saveProfile">保存修改</button>
-    </el-dialog>
 
     <!-- 好友面板弹窗 -->
-    <el-dialog v-model="friendDialog" title="👥 好友" width="540px">
+    <el-dialog v-model="friendDialog" title="👥 好友" width="540px" draggable>
         <div style="margin-bottom:14px;display:flex;gap:8px;">
             <input class="input" v-model="friendSearch" placeholder="输入用户名搜索好友" maxlength="20" style="flex:1;" @keyup.enter="doFriendSearch">
             <button class="btn btn-sm" @click="doFriendSearch">搜索</button>
+            <button class="btn btn-sm" @click="refreshFriendList" title="刷新好友列表">刷新</button>
         </div>
         <div v-if="searchResult" class="friend-item">
             <span class="dot" :class="searchResult.user.is_online ? 'dot-online' : 'dot-offline'"></span>
@@ -597,6 +768,8 @@
                     <span class="name">{{ f.username }}</span>
                     <span class="status-text">{{ f.is_online ? '在线' : '离线' }}</span>
                     <div class="actions">
+                        <button v-if="roomCode && isHost && room && room.status === 'waiting'" class="btn btn-sm"
+                                @click="sendInvite(f.user_id)">邀请入房</button>
                         <button class="btn btn-danger btn-sm" @click="removeFriend(f.user_id)">删除</button>
                     </div>
                 </div>
@@ -656,11 +829,6 @@
             <span class="label-mono" style="flex-shrink:0;">👥 对局人数</span>
             <el-input-number v-model="seatCount" :min="5" :max="12" size="small" style="flex:1;"></el-input-number>
             <button class="btn btn-sm" @click="setSeats">设定</button>
-        </div>
-        <div v-if="isHost && !watchMode" style="display:flex;align-items:center;gap:8px;margin-bottom:14px;">
-            <span class="label-mono" style="flex-shrink:0;">🎭 剧本演绎模式</span>
-            <el-switch v-model="dramaMode" @change="setDrama" />
-            <span style="font-size:12px;color:var(--dim);flex:1;">开启后：AI 导演扮演全场 NPC，为你演出最烧脑的剧情（真人对 AI 私聊由导演自由演绎）</span>
         </div>
         <div class="label-mono" style="margin-bottom:8px;">① 选择大模型服务</div>
         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;">
@@ -745,7 +913,7 @@
     <!-- 提名/投票结果弹窗已全部移除：统计与处决信息由公聊系统消息展示 -->
 
     <!-- 战绩与回放弹窗（放在视图链之外，避免中断 v-if/v-else-if） -->
-    <el-dialog v-model="statsDialog" title="📊 战绩与回放" width="620px">
+    <el-dialog v-model="statsDialog" title="📊 战绩与回放" width="620px" draggable>
         <div style="display:flex;gap:14px;margin-bottom:16px;">
             <div class="card" style="flex:1;padding:14px;text-align:center;">
                 <div class="label-mono">总场次</div>
@@ -771,8 +939,9 @@
         </div>
     </el-dialog>
 
+
     <!-- 回放弹窗 -->
-    <el-dialog v-model="replayDialog" title="🎬 对局回放" width="720px">
+    <el-dialog v-model="replayDialog" title="🎬 对局回放" width="720px" draggable>
         <div v-if="replay">
             <div class="tag" style="margin-bottom:10px;">
                 房间 {{ replay.room_code }} · 共 {{ replay.day }} 天 ·
@@ -801,6 +970,6 @@
 
 <script src="/static/vendor/vue.global.prod.js"></script>
 <script src="/static/vendor/element-plus.full.min.js"></script>
-<script src="/static/js/app.js"></script>
+<script src="/static/js/app.js?v=20261217a"></script>
 </body>
 </html>

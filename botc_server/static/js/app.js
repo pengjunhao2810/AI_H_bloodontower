@@ -16,6 +16,7 @@
         heartbeatTimer: null,
 
         connect() {
+            this.manualClose = false;
             const proto = location.protocol === 'https:' ? 'wss' : 'ws';
             this.conn = new WebSocket(proto + '://' + location.host + '/ws');
             this.conn.onopen = () => {
@@ -47,10 +48,17 @@
                 this.pending.forEach(p => { clearTimeout(p.timer); p.reject(new Error('连接已断开')); });
                 this.pending.clear();
                 this.emit('_close', {});
+                if (this.manualClose) return; // 主动登出：不再自动重连
                 setTimeout(() => this.connect(), this.retryDelay);
                 this.retryDelay = Math.min(this.retryDelay * 2, 8000);
             };
             this.conn.onerror = () => { try { this.conn.close(); } catch (e) {} };
+        },
+
+        disconnect() {
+            this.manualClose = true;
+            if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null; }
+            try { if (this.conn) this.conn.close(); } catch (e) { /* 忽略 */ }
         },
 
         on(event, fn) {
@@ -135,6 +143,40 @@
             const room = ref(null);
             const roomMessages = ref([]);
             const chatText = ref('');
+            // 斗蛐蛐房间：点击 AI 对话（问上一局体验/疑问）
+            const askAiChat = ref([]);
+            const askAiInput = ref('');
+            const askAiTarget = ref(null);
+            const askAiBusy = ref(false);
+            function askAiPlayer(p) {
+                if (!p || !p.is_ai) return;
+                askAiTarget.value = p;
+                if (!askAiChat.value.length) {
+                    askAiChat.value = [{ role: 'ai', name: p.username || 'AI', content: '你好，我是「' + (p.username || 'AI') + '」。想问什么？上一局我的体验、哪里信息不清晰，或者对某个玩家的看法都行。' }];
+                }
+            }
+            async function sendAskAi() {
+                const q = (askAiInput.value || '').trim();
+                if (!q || !askAiTarget.value) return;
+                askAiBusy.value = true;
+                const target = askAiTarget.value;
+                askAiChat.value.push({ role: 'user', name: '你', content: q });
+                askAiInput.value = '';
+                try {
+                    const resp = await api.post('/api/ask_ai', {
+                        number: target.seat_number + 1,
+                        username: target.username || 'AI',
+                        question: q,
+                        room_code: roomCode.value,
+                    });
+                    const ans = (resp && resp.data && resp.data.answer) || '（AI 没有回答）';
+                    askAiChat.value.push({ role: 'ai', name: target.username || 'AI', content: ans });
+                } catch (e) {
+                    askAiChat.value.push({ role: 'ai', name: target.username || 'AI', content: '（连接失败：' + e.message + '）' });
+                } finally {
+                    askAiBusy.value = false;
+                }
+            }
             const seatCount = ref(8);
 
             // 游戏
@@ -146,7 +188,7 @@
             const atMenuVisible = ref(false);
             function onChatInput() {
                 const v = gameChatText.value || '';
-                atMenuVisible.value = !activePrivateTarget.value && v.endsWith('@');
+                atMenuVisible.value = !activePrivateTarget.value && gameTab.value === 'public' && v.endsWith('@');
             }
             function insertAt(p) {
                 gameChatText.value = (gameChatText.value || '').replace(/@$/, '') + '@#' + p.number + ' ';
@@ -158,29 +200,7 @@
             const infoDialog = ref(false);
             const overDialog = ref(false);
             const winner = ref('');
-            // 用户中心：任务/排行榜/公示栏/资料
-            const tasksDialog = ref(false);
-            const tasksList = ref([]);
-            const tasksCoins = ref(0);
-            async function openTasks() {
-                tasksDialog.value = true;
-                await loadTasks();
-            }
-            async function loadTasks() {
-                try {
-                    const d = await api.get('/api/tasks');
-                    tasksList.value = d.data.tasks || [];
-                    tasksCoins.value = d.data.coins || 0;
-                } catch (e) { toast(e.message, 'error'); }
-            }
-            async function claimTask(key) {
-                try {
-                    const d = await api.post('/api/tasks/claim', { key });
-                    toast('领取成功：+' + d.data.reward + ' 金币', 'success');
-                    await loadTasks();
-                    await fetchMe();
-                } catch (e) { toast(e.message, 'error'); }
-            }
+            // 用户中心：排行榜/公示栏/资料
             const leaderboardDialog = ref(false);
             const leaderboard = ref([]);
             async function openLeaderboard() {
@@ -197,27 +217,6 @@
                 try {
                     const d = await api.get('/api/announcements');
                     announcements.value = d.data.announcements || [];
-                } catch (e) { toast(e.message, 'error'); }
-            }
-            const profileDialog = ref(false);
-            const profileForm = reactive({ username: '', email: '', phone: '' });
-            function openProfile() {
-                if (!user.value) return;
-                profileForm.username = user.value.username || '';
-                profileForm.email = user.value.email || '';
-                profileForm.phone = user.value.phone || '';
-                profileDialog.value = true;
-            }
-            async function saveProfile() {
-                try {
-                    await api.post('/api/profile', {
-                        username: profileForm.username.trim(),
-                        email: profileForm.email.trim(),
-                        phone: profileForm.phone.trim(),
-                    });
-                    toast('资料已更新', 'success');
-                    profileDialog.value = false;
-                    await fetchMe();
                 } catch (e) { toast(e.message, 'error'); }
             }
             // 战绩与回放
@@ -275,40 +274,10 @@
             const activePrivateTarget = ref(null); // 私聊模式：非空时聊天面板整体切换为与该玩家的私聊对话
             // 电子斗蛐蛐：上帝视角状态
             const watchMode = ref(false);
-            const dramaMode = ref(false); // 剧本演绎模式（房间设置开关，房主可切）
             const watchPrivateMsgs = ref([]);
-            const watchStories = ref({});
+            const watchStories = ref([]); // 扁平日志，按时间戳排序（避免按玩家分组导致时间错位）
             const arenaRecord = ref(null);
             const arenaRecordDialog = ref(false);
-            // 语音输入（浏览器 Web Speech API）
-            const recording = ref(false);
-            let recog = null;
-            function startVoice(target) {
-                const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-                if (!SR) { toast('当前浏览器不支持语音输入（建议 Chrome/Edge）', 'error'); return; }
-                if (recording.value) { try { recog.stop(); } catch (e) {} recording.value = false; return; }
-                recog = new SR();
-                recog.lang = 'zh-CN';
-                recog.continuous = false;
-                recog.interimResults = false;
-                recog.onresult = (ev) => {
-                    const text = (ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript) || '';
-                    if (!text) return;
-                    if (target === 'room') chatText.value = (chatText.value ? chatText.value + ' ' : '') + text;
-                    else if (target === 'private') privateText.value = (privateText.value ? privateText.value + ' ' : '') + text;
-                    else gameChatText.value = (gameChatText.value ? gameChatText.value + ' ' : '') + text;
-                };
-                recog.onend = () => { recording.value = false; };
-                recog.onerror = () => { recording.value = false; toast('语音识别失败，请重试', 'error'); };
-                try {
-                    recog.start();
-                    recording.value = true;
-                    toast('🎤 正在聆听，请说话…', 'info');
-                } catch (e) {
-                    recording.value = false;
-                    toast('无法启动麦克风：' + e.message, 'error');
-                }
-            }
             // 玩家列表布局切换：垂直列表 / 环形座位
             const layoutMode = ref('list');
             function toggleLayout() {
@@ -338,6 +307,16 @@
                     return { ...p, x: Math.round(cx + r * Math.cos(angle)), y: Math.round(cy + r * Math.sin(angle)) };
                 });
             });
+            // 配板统计（优先用后端按真实阵营算好的数量；脱敏快照里角色是空的）
+            const teamCounts = computed(() => {
+                const t = game.value && game.value.team_counts;
+                if (t) {
+                    return { townsfolk: t.townsfolk || 0, outsider: t.outsider || 0, minion: t.minion || 0, demon: t.demon || 0 };
+                }
+                const c = { townsfolk: 0, outsider: 0, minion: 0, demon: 0 };
+                sortedPlayers.value.forEach(p => { if (c[p.team] !== undefined) c[p.team]++; });
+                return c;
+            });
             // 房间等待阶段的环形座位（房主/AI 展示）
             const roomCirclePlayers = computed(() => {
                 const list = roomPlayers.value;
@@ -351,6 +330,142 @@
                     return { ...p, x: Math.round(cx + r * Math.cos(angle)), y: Math.round(cy + r * Math.sin(angle)) };
                 });
             });
+            const watchTab = ref('private'); // 上帝视角右栏标签：public/private/story
+            const gameTab = ref('public');   // 普通对局右栏标签：public/private/story（与斗蛐蛐一致）
+            // 右栏标题：随标签/阶段变化
+            const panelTitle = computed(() => {
+                const tab = watchMode.value ? watchTab.value : gameTab.value;
+                if (tab === 'story') return watchMode.value ? '📜 说书人信息' : '📜 我的笔记';
+                if (tab === 'nightorder') return '🌙 夜晚顺序';
+                if (tab === 'roles') return '📖 角色技能';
+                if (tab === 'private') return activePrivateTarget.value ? ('🔒 私聊 #' + activePrivateTarget.value) : '🔒 私聊';
+                if (watchMode.value) return '💬 公聊';
+                if (game.value && game.value.phase === 'night') return '🌙 黑夜';
+                if (game.value && game.value.active_vote) return '⚖️ 辩论';
+                return '公聊';
+            });
+            // 提名冷却 → 天黑倒计时（每秒刷新）
+            const nowMs = ref(Date.now());
+            setInterval(() => { nowMs.value = Date.now(); }, 1000);
+            const nightCountdown = computed(() => {
+                const g = game.value;
+                if (watchMode.value) return 0;
+                if (!g || g.phase !== 'nomination' || g.active_vote) return 0;
+                const at = (g.night_at || 0) || (g.nom_cooldown_until || 0);
+                if (!at) return 0;
+                return Math.max(0, Math.round(at - nowMs.value / 1000));
+            });
+            const nightCountdownMode = computed(() => {
+                const g = game.value;
+                if (!g) return '';
+                if (g.night_at) return 'night';
+                if (g.nom_cooldown_until) return 'resolve';
+                return '';
+            });
+            const nightCountdownPct = computed(() => {
+                const total = nightCountdownMode.value === 'night' ? 10 : 60;
+                return Math.max(0, Math.min(100, (nightCountdown.value / total) * 100));
+            });
+            // 提名阶段剩余可提名时间（20 秒）
+            const nomIdleLeft = computed(() => {
+                const g = game.value;
+                if (watchMode.value) return 0;
+                if (!g || g.phase !== 'nomination' || g.active_vote || g.night_at) return 0;
+                const at = g.nom_idle_until || 0;
+                if (!at) return 0;
+                return Math.max(0, Math.round(at - nowMs.value / 1000));
+            });
+
+            // 倒计时卡片可拖动（位置记在本地）
+            const cdPos = ref({ x: 0, y: 12, set: false });
+            try {
+                const saved = JSON.parse(localStorage.getItem('botc_cd_pos') || 'null');
+                if (saved && typeof saved.x === 'number') cdPos.value = { ...saved, set: true };
+            } catch (e) { /* 忽略 */ }
+            function startCdDrag(e) {
+                const el = e.currentTarget;
+                const parent = el.parentElement.getBoundingClientRect();
+                const rect = el.getBoundingClientRect();
+                const offX = e.clientX - rect.left;
+                const offY = e.clientY - rect.top;
+                const move = (ev) => {
+                    let x = ev.clientX - parent.left - offX;
+                    let y = ev.clientY - parent.top - offY;
+                    x = Math.max(0, Math.min(parent.width - rect.width, x));
+                    y = Math.max(0, Math.min(parent.height - rect.height, y));
+                    cdPos.value = { x, y, set: true };
+                };
+                const up = () => {
+                    document.removeEventListener('mousemove', move);
+                    document.removeEventListener('mouseup', up);
+                    try { localStorage.setItem('botc_cd_pos', JSON.stringify(cdPos.value)); } catch (err) { /* 忽略 */ }
+                };
+                document.addEventListener('mousemove', move);
+                document.addEventListener('mouseup', up);
+                e.preventDefault();
+            }
+
+            // 私聊 / 公聊阶段剩余秒数
+            const phaseLeft = computed(() => {
+                const g = game.value;
+                if (!g || !g.phase_deadline) return 0;
+                if (g.phase !== 'private_chat' && g.phase !== 'public_chat') return 0;
+                return Math.max(0, Math.round(g.phase_deadline - nowMs.value / 1000));
+            });
+
+            // 右栏标签切换（普通对局 / 上帝视角共用）
+            function switchTab(name) {
+                if (watchMode.value) watchTab.value = name;
+                else gameTab.value = name;
+            }
+            // 打开某个私聊会话（会话列表点击）
+            function openPrivateConversation(n) {
+                activePrivateTarget.value = n;
+                if (!privateChats[n]) privateChats[n] = [];
+                gameTab.value = 'private';
+            }
+            // 我的信息（说书人单独发的）：服务端记录 + 本地实时推送合并去重
+            const myNotes = computed(() => {
+                const seen = new Set();
+                const out = [];
+                const push = (v) => {
+                    const k = String(v == null ? '' : v).trim();
+                    if (!k || seen.has(k)) return;
+                    seen.add(k); out.push(k);
+                };
+                (myInfo.value.infos || []).forEach(push);
+                stories.value.forEach(push);
+                return out;
+            });
+            function lastPrivateMsg(n) {
+                const arr = privateChats[n] || [];
+                const m = arr[arr.length - 1];
+                return m ? m.content : '（还没有消息）';
+            }
+            // ——— 我的笔记：只存在本机浏览器（localStorage），不写数据库 ———
+            const myNotesText = ref('');
+            // 剧本资料：角色技能表 + 夜晚顺序（后端 /api/script）
+            const scriptInfo = ref({ roles: [], night_first: [], night_other: [] });
+            let scriptLoaded = false;
+            async function loadScriptInfo() {
+                if (scriptLoaded) return;
+                scriptLoaded = true;
+                try {
+                    const d = await api.get('/api/script');
+                    if (d.data) scriptInfo.value = d.data;
+                } catch (e) { scriptLoaded = false; }
+            }
+            function teamLabel(t) {
+                return ({ townsfolk: '镇民', outsider: '外来者', minion: '爪牙', demon: '恶魔' })[t] || t;
+            }
+            function loadMyNotes() {
+                try { myNotesText.value = localStorage.getItem('botc_notes_' + (roomCode.value || '')) || ''; }
+                catch (e) { myNotesText.value = ''; }
+            }
+            function saveMyNotes() {
+                try { localStorage.setItem('botc_notes_' + (roomCode.value || ''), myNotesText.value); }
+                catch (e) { /* 隐私模式等情况忽略 */ }
+            }
             const watchActiveSession = ref(null); // 当前查看的私聊会话 key（如 "1-3"）
             // 私聊会话分组（双向合并为会话，按最新消息排序）
             const watchSessions = computed(() => {
@@ -383,6 +498,25 @@
             const roomPlayers = computed(() => {
                 return (room.value && room.value.players) || [];
             });
+            // 拖拽换座：拖动卡片到另一个座位 → 交换
+            const dragSeatIdx = ref(-1);
+            const dragOverIdx = ref(-1);
+            function onSeatDragStart(idx) { dragSeatIdx.value = idx; }
+            function onSeatDragEnter(idx) { dragOverIdx.value = idx; }
+            function onSeatDragEnd() { dragSeatIdx.value = -1; dragOverIdx.value = -1; }
+            async function onSeatDrop(idx) {
+                const from = dragSeatIdx.value;
+                dragSeatIdx.value = -1;
+                dragOverIdx.value = -1;
+                if (from < 0 || from === idx) return;
+                const a = roomPlayers.value[from];
+                const b = roomPlayers.value[idx];
+                if (!a || !b) return;
+                try {
+                    await WS.send('room.swap_seat', { room_code: roomCode.value, from: a.seat_number, to: b.seat_number });
+                    toast('已换座', 'success');
+                } catch (e) { toast(e.message, 'error'); }
+            }
             const activePrivateChats = computed(() => {
                 if (!activePrivateTarget.value) return [];
                 return privateChats[activePrivateTarget.value] || [];
@@ -414,7 +548,7 @@
             }
             // 猎手开枪只走正规渠道（🏹按钮/提名），公聊文本不再做声明检测
             function isSlayerDecl(m) {
-                return false;
+                return !!(m && m.content && /声称猎手|猎手声明/.test(m.content));
             }
             const phaseLabel = computed(() => {
                 const ph = game.value ? game.value.phase : 'waiting';
@@ -527,7 +661,7 @@
                     await fetchMe();
                     view.value = 'lobby';
                     WS.connect();
-                    toast(isRegister.value ? '注册成功，赠送 100 金币！' : '欢迎回来', 'success');
+                    toast(isRegister.value ? '注册成功' : '欢迎回来', 'success');
                 } catch (e) {
                     toast(e.message, 'error');
                     refreshCaptcha();
@@ -544,6 +678,8 @@
             }
             async function doLogout() {
                 await api.post('/api/auth/logout').catch(() => {});
+                try { WS.disconnect(); } catch (e) { /* 忽略 */ }
+                sessionStorage.removeItem('botc_room');
                 view.value = 'login';
                 user.value = null;
                 refreshCaptcha();
@@ -609,7 +745,7 @@
                     watchMode.value = true;
                     // 历史私聊字段名兼容：归档 JSON 用 from/to，实时事件用 from_number/to_number
                     watchPrivateMsgs.value = (ack.private_msgs || []).map(normPM);
-                    watchStories.value = ack.stories || [];
+                    watchStories.value = filterStories(ack.stories);
                 } else {
                     watchMode.value = false;
                     watchPrivateMsgs.value = [];
@@ -623,19 +759,38 @@
                 if (m.to_number == null && m.to != null) m.to_number = m.to;
                 return m;
             }
+            // 上帝视角记录过滤：身份发放/角色能力说明/天亮播报不属于"事件"，不进记录
+            const BAD_STORY = /你的身份是|你的角色|天亮了|天天亮|如果你在|每个夜晚|每局游戏|当你首次|如果恶魔死亡|你会得知|你醒来后|你的恶魔编号|你的爪牙编号|不在场的镇民|如果你被处决|如果只有三名|你的阵营获胜|善良阵营落败/;
+            function filterStories(raw) {
+                const arr = [];
+                const seen = new Set();
+                // 后端现在返回有序数组 storyLog；兼容旧的 map 结构
+                let items = [];
+                if (Array.isArray(raw)) {
+                    items = raw;
+                } else if (raw && typeof raw === 'object') {
+                    Object.keys(raw).forEach(k => {
+                        (raw[k] || []).forEach(function(item){
+                            items.push((typeof item === 'string') ? { number: k, day: 0, content: item } : Object.assign({ number: k }, item));
+                        });
+                    });
+                }
+                items.forEach(function(item){
+                    const obj = (typeof item === 'string') ? { day: 0, content: item } : item;
+                    if (BAD_STORY.test(obj.content || '')) return;
+                    var key = (obj.day || 0) + '|' + obj.content;
+                    if (seen.has(key)) return;
+                    seen.add(key);
+                    arr.push({ number: obj.number, day: obj.day || 0, content: obj.content, ts: obj.ts || 0 });
+                });
+                arr.sort(function(a, b){ return (a.ts || 0) - (b.ts || 0); });
+                return arr;
+            }
             function applyRoomState(snap) {
                 if (!snap) return;
                 room.value = snap.room;
                 roomMessages.value = snap.messages || [];
                 seatCount.value = snap.room.max_players;
-                dramaMode.value = !!snap.room.drama;
-            }
-            // 房主切换剧本演绎模式
-            async function setDrama(on) {
-                try {
-                    await WS.send('room.set_drama', { room_code: roomCode.value, on });
-                    toast(on ? '已开启剧本演绎模式' : '已关闭剧本演绎模式', 'success');
-                } catch (e) { toast(e.message, 'error'); dramaMode.value = !on; }
             }
             async function sendRoomMsg() {
                 const txt = chatText.value.trim();
@@ -675,7 +830,7 @@
                 { key: 'openrouter', label: 'OpenRouter（有免费模型）', base_url: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-chat-v3-0324:free', needKey: true,
                   models: ['deepseek/deepseek-chat-v3-0324:free', 'deepseek/deepseek-r1:free', 'meta-llama/llama-3.3-70b-instruct:free', 'qwen/qwen-2.5-72b-instruct'] },
                 { key: 'ollama', label: 'Ollama 本地（免费离线）', base_url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b', needKey: false,
-                  models: ['qwen2.5:7b', 'qwen2.5:14b', 'llama3.1:8b', 'deepseek-r1:7b'] },
+                  models: ['qwen2.5-3b', 'qwen2.5-0.5b', 'qwen2.5:7b', 'qwen2.5:14b', 'llama3.1:8b', 'deepseek-r1:7b'] },
             ];
             const llmForm = reactive({ provider: 'deepseek', api_key: '', base_url: '', model: '' });
             const llmModelOptions = computed(() => {
@@ -845,6 +1000,8 @@
             function enterGameState() {
                 view.value = 'game';
                 loadMyInfo();
+                loadMyNotes();
+                loadScriptInfo();
                 startChoicePoll();
             }
             function leaveGameView() {
@@ -924,21 +1081,19 @@
             function applyGameState(snap) {
                 if (!snap || !snap.game) return;
                 game.value = snap.game;
-                // 性能优化：消息增量合并（只追加新增消息，避免全量替换触发整列重渲染）
+                // 消息合并：只追加新消息，绝不整表替换（否则会丢掉 AI 历史发言，只剩系统消息）
                 const old = pubMsgs.value;
-                // 保留本地卡片（夜间行动/投票/投票结果仅本端存在，快照覆盖时不得丢失）
-                const cards = old.filter(m => m.nightTip || m.voteCard || m.voteResultCard || m.nominateCard || m.nominateResultCard);
                 const incoming = snap.messages || [];
-                if (cards.length) {
-                    pubMsgs.value = [...cards, ...incoming];
+                if (!old.length) {
+                    pubMsgs.value = incoming.slice(-500);
                 } else {
-                    const exist = new Set(old.map(m => m.id));
-                    const fresh = incoming.filter(m => !exist.has(m.id));
+                    const exist = new Set(old.map(m => m.id).filter(v => v != null));
+                    const fresh = incoming.filter(m => m.id != null && !exist.has(m.id));
                     if (fresh.length) {
                         pubMsgs.value = [...old, ...fresh].slice(-500);
-                    } else if (incoming.length < old.length) {
-                        pubMsgs.value = incoming;
                     }
+                    // 注意：incoming 比 old 少时也不替换——后端快照可能只含部分消息，
+                    // 整表替换会导致 AI 发言消失（历史 bug：投票开始时屏幕只剩系统消息）
                 }
                 const me = Object.values(snap.game.players).find(p => p.user_id === user.value.id);
                 if (me) myNumber.value = me.number;
@@ -964,8 +1119,8 @@
                 // 卡片状态只由服务端事件驱动（提交 ack / 超时 phase 事件带 tip_id → markTipDone）
             }
             async function sendGameMsg() {
-                // 私聊模式：消息走一对一私聊通道，不进公聊
-                if (activePrivateTarget.value) {
+                // 私聊标签页中的对话：消息走一对一私聊通道，不进公聊
+                if (!watchMode.value && gameTab.value === 'private' && activePrivateTarget.value) {
                     const txt = gameChatText.value.trim();
                     if (!txt) return;
                     gameChatText.value = '';
@@ -1006,7 +1161,10 @@
                     winner.value = d.winner;
                     overDialog.value = true;
                 }
-                if (d.role_name) {
+                // 夜晚行动进度条只在电子斗蛐蛐（纯 AI 观战）显示；真人对局会暴露角色，一律不记录
+                if (!watchMode.value) {
+                    nightInfo.value = null;
+                } else if (d.role_name) {
                     nightInfo.value = { role_name: d.role_name, step: d.step, total: d.total };
                 } else if (d.phase !== 'night') {
                     nightInfo.value = null;
@@ -1035,14 +1193,14 @@
                 // 超时以"卡片送达时刻"为起点：deadline 已过期时重新给 45 秒操作窗口（秒级整数时间戳）
                 const now = Math.floor(Date.now() / 1000);
                 const rawDeadline = Math.floor(d.deadline || 0);
-                const deadline = rawDeadline > now ? rawDeadline : now + 45;
+                const deadline = rawDeadline > now ? rawDeadline : now + 180;
                 pubMsgs.value.push({
                     id: 'tip' + (++tipSeq),
                     tip_id: d.tip_id, // 去重标识挂在消息根层级
                     number: 0, system: true,
                     content: '🔮 夜晚行动：' + (d.role_name || '角色') + ' 请选择 ' + (d.max_targets || 2) + ' 名目标',
                     nightTip: {
-                        role: d.role, role_name: d.role_name,
+                        role: d.role, role_name: d.role_name, skill: d.skill || '',
                         targets: d.valid_targets || d.targets || [],
                         max_targets: d.max_targets || 2,
                         deadline,
@@ -1114,37 +1272,81 @@
                 if (parts.length && parts.every(n => !isNaN(n) && n > 0)) return parts;
                 return null;
             }
-            // 左侧玩家列表点击：私聊阶段 → 邀请/进入私聊；提名阶段 → 提名
-            // 猜角色标注：真人玩家点击座位（公聊/提名阶段）给自己记录猜测
+            // 座位标注（仅自己可见）：猜测角色 / 阵营 / 态度
             const guessLabels = ref({});
             const guessMenuFor = ref(null);
+            const ALL_ROLES = [
+                { key: 'washerwoman', name: '洗衣妇' }, { key: 'librarian', name: '图书管理员' },
+                { key: 'investigator', name: '调查员' }, { key: 'chef', name: '厨师' },
+                { key: 'empath', name: '共情者' }, { key: 'fortune_teller', name: '占卜师' },
+                { key: 'undertaker', name: '送葬者' }, { key: 'monk', name: '僧侣' },
+                { key: 'ravenkeeper', name: '守鸦人' }, { key: 'virgin', name: '贞洁者' },
+                { key: 'slayer', name: '猎手' }, { key: 'soldier', name: '士兵' },
+                { key: 'mayor', name: '镇长' }, { key: 'butler', name: '管家' },
+                { key: 'drunk', name: '酒鬼' }, { key: 'recluse', name: '陌客' },
+                { key: 'saint', name: '圣徒' }, { key: 'poisoner', name: '投毒者' },
+                { key: 'spy', name: '间谍' }, { key: 'scarlet_woman', name: '红唇女郎' },
+                { key: 'baron', name: '男爵' }, { key: 'imp', name: '小恶魔' },
+            ];
+            function roleIcon(key) {
+                if (!key) return '';
+                const alias = { fortune_teller: 'fortuneteller', scarlet_woman: 'scarletwoman' };
+                return '/static/assets/roles/' + (alias[key] || key) + '.svg';
+            }
+            // 夜晚顺序里的流程步骤（爪牙信息/恶魔信息/互认）没有角色图标
+            function hasRoleIcon(key) {
+                return ['minion_info', 'demon_info', 'demon_minion_meet'].indexOf(key) < 0;
+            }
+            // 提名事件文本拆分：头部（谁提名谁）+ 理由
+            function nominateHead(c) {
+                return String(c || '').replace(/^📢\s*/, '').split('｜理由：')[0];
+            }
+            function nominateReason(c) {
+                const parts = String(c || '').split('｜理由：');
+                return parts.length > 1 ? parts.slice(1).join('｜理由：') : '';
+            }
             function openGuessMenu(p) {
                 guessMenuFor.value = p;
             }
-            function setGuess(role) {
-                if (guessMenuFor.value) {
-                    if (role === 'clear') delete guessLabels.value[guessMenuFor.value.number];
-                    else guessLabels.value[guessMenuFor.value.number] = role;
-                }
+            function markOf(n) {
+                return guessLabels.value[n] || { role: '', team: '', susp: '' };
+            }
+            function setMark(field, value) {
+                const p = guessMenuFor.value;
+                if (!p) return;
+                const cur = { role: '', team: '', susp: '', ...(guessLabels.value[p.number] || {}) };
+                cur[field] = (cur[field] === value) ? '' : value;
+                const copy = { ...guessLabels.value };
+                if (!cur.role && !cur.team && !cur.susp) delete copy[p.number];
+                else copy[p.number] = cur;
+                guessLabels.value = copy;
+                guessMenuFor.value = null;
+            }
+            function clearMark() {
+                const p = guessMenuFor.value;
+                if (!p) return;
+                const copy = { ...guessLabels.value };
+                delete copy[p.number];
+                guessLabels.value = copy;
                 guessMenuFor.value = null;
             }
             function clickPlayer(p) {
+                if (watchMode.value) return; // 上帝视角观战：座位只展示，不发起私聊/提名
                 const ph = game.value && game.value.phase;
+                if (ph === 'night') return; // 夜晚不得私聊/操作
                 if (!p.alive && ph !== 'private_chat') { toast('该玩家已死亡', 'info'); return; }
                 if (p.number === myNumber.value) return;
                 if (ph === 'private_chat') {
                     // 已建立会话 → 直接进入私聊模式；否则发起邀请
                     if (privatePartners.value.includes(p.number)) {
-                        activePrivateTarget.value = p.number;
-                        if (!privateChats[p.number]) privateChats[p.number] = [];
+                        openPrivateConversation(p.number);
                     } else {
                         invitePrivate(p.number);
                     }
                     return;
                 }
                 if (ph === 'nomination') { nominate(p.number); return; }
-                // 公聊/白天：点击座位打开猜角色标注菜单
-                if (ph === 'public_chat' || ph === 'day') { openGuessMenu(p); return; }
+                // 公聊/白天：左键不再打开标注；右键座位编辑标注
                 toast('当前阶段不可操作', 'info');
             }
             async function nominate(num) {
@@ -1178,6 +1380,7 @@
             function enterPrivatePhase() {
                 privatePhase.value = true;
                 privatePanelVisible.value = true;
+                gameTab.value = 'private';
                 for (const k in privateChats) delete privateChats[k];
                 privateTarget.value = null;
                 privateText.value = '';
@@ -1192,6 +1395,7 @@
                 privateIncoming.value = null;
                 privateInviteWaiting.value = null;
                 activePrivateTarget.value = null;
+                gameTab.value = 'public';
             }
             // 收起私聊面板：阶段计时继续，顶部标签可重新打开
             function collapsePrivatePanel() {
@@ -1213,6 +1417,7 @@
                         privatePartners.value = [...new Set([...privatePartners.value, ack.partner])];
                         privateTarget.value = ack.partner;
                         if (!privateChats[ack.partner]) privateChats[ack.partner] = [];
+                        openPrivateConversation(ack.partner);
                         toast('# ' + ack.partner + ' 接受了你的私聊邀请', 'success');
                     } else {
                         privateInviteWaiting.value = ack.partner;
@@ -1231,16 +1436,13 @@
                     privateTarget.value = from;
                     if (!privateChats[from]) privateChats[from] = [];
                     activePrivateTarget.value = from; // 聊天面板切换为私聊对话
-                    toast('你已接受 #' + from + ' 的私聊，聊天区已切换为私聊', 'success');
+                    gameTab.value = 'private';
+                    toast('你已接受 #' + from + ' 的私聊', 'success');
                 } catch (e) { toast(e.message, 'error'); }
             }
-            // 退出私聊模式：返回公聊视图（会话保留）
+            // 退出当前私聊对话：只回到会话列表（不结束服务端会话，随时可以再点开）
             function exitPrivateChat() {
-                if (activePrivateTarget.value) {
-                    WS.send('game.private_exit', { room_code: roomCode.value, to_number: activePrivateTarget.value }).catch(() => {});
-                }
                 activePrivateTarget.value = null;
-                toast('已返回公聊', 'info');
             }
             // 被邀请私聊：拒绝
             async function declinePrivate() {
@@ -1391,10 +1593,22 @@
                 toast('你已被房主移出房间', 'warning');
             });
             WS.on('game.started', () => {
-                if (roomCode.value) enterGame();
+                if (roomCode.value) { gameTab.value = 'public'; enterGame(); }
             });
             WS.on('game.state', (d) => {
                 if (view.value === 'game') applyGameState(d);
+            });
+            // 自己的角色/阵营（快照脱敏后单独下发）：用于自己座位上的角色图标 + 顶部/笔记信息
+            WS.on('game.self', (d) => {
+                if (view.value !== 'game' || !game.value || !game.value.players) return;
+                const p = Object.values(game.value.players).find(x => x.number === d.number);
+                if (p) {
+                    p.role = d.role; p.role_name = d.role_name; p.team = d.team;
+                    p.fake_role = d.fake_role; p.drunk = d.drunk;
+                }
+                if (!myNumber.value) myNumber.value = d.number;
+                if (d.role_name) myInfo.value.my_role = d.role_name;
+                if (d.team) myInfo.value.my_team = d.team;
             });
             WS.on('game.state_update', (d) => {
                 if (view.value === 'game' && game.value) {
@@ -1421,8 +1635,9 @@
                 // 提名/辩论信息由系统消息与投票条展示，不再弹窗
             });
             WS.on('game.story', (d) => {
-                // 天亮播报不算技能信息，不进说书人信息记录（公聊时间轴里已有）
-                if (/天亮|天亮了/.test(d.content)) return;
+                // 单独的「天亮了」不记；完整的天亮播报（谁死了/存活几人）记进「我的笔记」
+                const c = String(d.content || '').trim();
+                if (/^(🌅\s*)?天亮了?$/.test(c)) return;
                 stories.value.push(d.content);
                 if (stories.value.length > 100) stories.value = stories.value.slice(-100);
             });
@@ -1439,8 +1654,15 @@
             });
             // 斗蛐蛐上帝视角：说书人/技能全量推送
             WS.on('game.watch_story', (d) => {
-                if (!watchStories.value[d.number]) watchStories.value[d.number] = [];
-                watchStories.value[d.number].push(d.content);
+                if (BAD_STORY.test(d.content || '')) return; // 身份/天亮类不进记录
+                var day = (d.day != null) ? d.day : (game.value ? game.value.day : 0);
+                var ts = d.ts || Date.now();
+                // 去重（同一天同一条）
+                if (!watchStories.value.some(function(x){ return x.content === d.content && x.day === day; })) {
+                    watchStories.value.push({ number: d.number, day: day, content: d.content, ts: ts });
+                    // 保持时间顺序
+                    watchStories.value.sort(function(a, b){ return (a.ts || 0) - (b.ts || 0); });
+                }
             });
             async function fetchArenaRecord() {
                 try {
@@ -1533,6 +1755,9 @@
             WS.on('game.night_tip', (d) => {
                 if (view.value !== 'game') return;
                 addNightTip(d);
+                // 夜晚行动提示走「私聊」频道：自动切到私聊标签并提醒
+                if (!watchMode.value) gameTab.value = 'private';
+                toast('🔮 轮到你行动：请在「私聊」里选择目标', 'info');
                 scrollMsgs();
                 // 确认收到卡片：服务端从此刻重新计时，并同步更新本地卡片倒计时
                 WS.send('game.tip_ack', { room_code: roomCode.value }).then(ack => {
@@ -1618,13 +1843,14 @@
                 pubMsgs.value.push({
                     id: 'vc' + (++tipSeq),
                     number: 0, system: true,
-                    content: '⚖️ 投票开始：#' + d.from + ' 提名 #' + d.target,
+                    content: '',
                     voteCard: {
                         from: d.from, target: d.target,
                         deadline: d.deadline,
                         mine: false, done: false,
                         isParty: false, // 规则更新：提名者和被提名者也可以投票
                         left: Math.max(0, Math.floor(((d.deadline || Date.now() / 1000) - Date.now() / 1000))),
+                        total: Math.max(1, Math.floor(((d.deadline || Date.now() / 1000) - Date.now() / 1000))),
                     },
                 });
                 startVoteCountdown();
@@ -1636,6 +1862,19 @@
                     if (m.voteCard && !m.voteCard.done) m.voteCard.done = true;
                 }
                 if (voteCountdownTimer) clearInterval(voteCountdownTimer);
+                // 生成醒目的投票结果卡片
+                pubMsgs.value.push({
+                    id: 'vr' + (++tipSeq),
+                    number: 0, system: true,
+                    voteResultCard: {
+                        from: d.from, target: d.target,
+                        yes: d.yes || 0, abstain: d.abstain || 0,
+                        yesNums: d.yes_nums || [],
+                        unvotedNums: d.unvoted_nums || [],
+                        myUnvoted: (d.unvoted_nums || []).indexOf(myNumber.value) >= 0,
+                        executed: !!d.executed,
+                    },
+                });
                 scrollMsgs();
             });
             WS.on('game.nominate_result', (d) => {
@@ -1665,7 +1904,7 @@
                 }
                 // 不在私聊模式且收到对方消息 → 提示可点击玩家条目进入
                 if (!activePrivateTarget.value && !(d.from_number === myNumber.value)) {
-                    toast('#' + d.from_number + ' 私聊了你，点击左侧玩家条目进入私聊', 'info');
+                    toast('#' + d.from_number + ' 私聊了你，可在右栏「私聊」查看', 'info');
                 }
             });
             WS.on('game.private_invite', (d) => {
@@ -1678,9 +1917,9 @@
                 privatePartners.value = [...new Set([...privatePartners.value, d.partner])];
                 if (!privateChats[d.partner]) privateChats[d.partner] = [];
                 if (!privateTarget.value) privateTarget.value = d.partner;
-                // 对方接受邀请：直接进入私聊模式（聊天面板切换）
-                activePrivateTarget.value = d.partner;
-                toast('#' + d.partner + ' 接受了你的私聊邀请，聊天区已切换为私聊', 'success');
+                // 对方接受邀请：直接进入私聊对话
+                openPrivateConversation(d.partner);
+                toast('#' + d.partner + ' 接受了你的私聊邀请', 'success');
             });
             WS.on('game.private_declined', (d) => {
                 privateInviteWaiting.value = null;
@@ -1739,7 +1978,9 @@
             return {
                 view, user, busy, loginForm, isRegister, joinCode, wsReady,
                 roomCode, room, roomMessages, chatText, seatCount,
-                game, myNumber, pubMsgs, gameChatText, myInfo, stories, nightInfo,
+                onSeatDragStart, onSeatDrop, onSeatDragEnter, onSeatDragEnd, dragOverIdx,
+                askAiChat, askAiInput, askAiTarget, askAiBusy, askAiPlayer, sendAskAi,
+                game, myNumber, pubMsgs, gameChatText, myInfo, stories, myNotes, nightInfo,
                 infoDialog, overDialog, winner,
                 statsDialog, stats, myGames, replayDialog, replay, openStatsPanel, openReplay,
                 friendDialog, friendList, friendSearch, searchResult,
@@ -1753,21 +1994,20 @@
                 isHost, myReady, sortedPlayers, phaseLabel, phaseTagClass, teamName, aliveCount, canSpeakNow, visibleMsgs, nameOf, isSlayerDecl, activeCard, activeCardType,
                 doLogin, doLogout, createRoom, createArena, joinRoom: joinRoomByCode,
                 captchaCode, refreshCaptcha, fetchMe,
-                tasksDialog, tasksList, tasksCoins, openTasks, loadTasks, claimTask,
                 leaderboardDialog, leaderboard, openLeaderboard,
                 announcementsDialog, announcements, openAnnouncements,
-                profileDialog, profileForm, openProfile, saveProfile,
                 watchMode, watchPrivateMsgs, watchStories, arenaRecord, arenaRecordDialog, fetchArenaRecord, closeArenaRecord, exportArenaRecord,
-                dramaMode, setDrama,
-                watchSessions, watchActiveSession, watchActiveMsgs, openWatchSession, watchNameOf,
+                watchSessions, watchActiveSession, watchActiveMsgs, openWatchSession, watchNameOf, watchTab,
+                gameTab, panelTitle, openPrivateConversation, switchTab, lastPrivateMsg,
+                nightCountdown, nightCountdownPct, nightCountdownMode, nomIdleLeft, cdPos, startCdDrag, phaseLeft,
+                myNotesText, saveMyNotes, scriptInfo, teamLabel,
                 slayerDialog, slayerTarget, mySlayerUsable, openSlayerDialog, confirmSlayerShoot,
-                layoutMode, toggleLayout, circlePlayers, roomCirclePlayers, measureCircleArea,
-                recording, startVoice,
+                layoutMode, toggleLayout, circlePlayers, roomCirclePlayers, measureCircleArea, teamCounts,
                 sendRoomMsg, toggleReady, addAI, removeAI, kickPlayer, setSeats, startGame, leaveRoom,
                 llmDialog, llmPresets, llmForm, llmModelOptions, openLlmDialog, pickLlmPreset, confirmAddLlmAI, usage, roomUsage, fetchUsage, fmtTokens, llmBusy, pingLlm, pingResult, roomAIList, humanList,
                 aiCount: (r) => r.players.filter(p => p.is_ai).length,
                 sendGameMsg, nextPhase, nominate, endGame, backToRoom, atMenuVisible, onChatInput, insertAt,
-                guessLabels, guessMenuFor, openGuessMenu, setGuess,
+                guessLabels, guessMenuFor, openGuessMenu, setMark, clearMark, markOf, roleIcon, hasRoleIcon, ALL_ROLES, nominateHead, nominateReason,
                 clickPlayer, copyRoomLink,
                 openFriendPanel, refreshFriendList, doFriendSearch, sendFriendRequest,
                 acceptFriend, rejectFriend, removeFriend,
@@ -1777,6 +2017,20 @@
         },
     });
     const appInstance = app.use(ElementPlus).mount('#app');
+    // —— 环形座位容器尺寸自适应：容器尺寸变化时自动重算座位坐标（圆桌/环形视图） ——
+    (function setupCircleResize(){
+        const observed = new WeakSet();
+        const ro = new ResizeObserver(function(){ try { appInstance.measureCircleArea(); } catch(e) {} });
+        function observeIfPresent(){
+            ['circle-area', 'circle-area-room'].forEach(function(id){
+                const el = document.getElementById(id);
+                if (el && !observed.has(el)) { observed.add(el); ro.observe(el); }
+            });
+        }
+        observeIfPresent();
+        new MutationObserver(observeIfPresent).observe(document.body, { childList: true, subtree: true });
+        window.addEventListener('resize', function(){ observeIfPresent(); try { appInstance.measureCircleArea(); } catch(e) {} });
+    })();
     // —— 挂载后初始化：验证码渲染 + 会话恢复（通过组件实例访问 setup 暴露值） ——
     fetch('/api/captcha').then(r => r.json()).then(d => {
         if (d.data && d.data.captcha) {

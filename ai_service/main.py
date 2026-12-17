@@ -32,6 +32,35 @@ DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
 HTTP_TIMEOUT = float(os.environ.get("AI_HTTP_TIMEOUT", "15"))  # 单次 HTTP 超时：智谱免费 key 并发限制下慢请求快速失败释放信号量槽位
 
 # ====================================================================
+# 消融实验开关（毕业论文对照实验用，默认关闭不影响正常游戏）
+# BOTC_ABLATE_FILTER=1   关闭发言合规过滤（跳过六道关卡），用于验证过滤机制有效性
+# BOTC_ABLATE_REASONING=1 关闭"先推理后决策"（直接要求输出数字），用于验证推理链机制有效性
+# ====================================================================
+_ABLATE_FILTER = os.environ.get("BOTC_ABLATE_FILTER", "") in ("1", "true", "on")
+_ABLATE_REASONING = os.environ.get("BOTC_ABLATE_REASONING", "") in ("1", "true", "on")
+
+# 消融实验统计（线程安全，/api/ablation 返回，用于对照实验的数据采集）
+_ABLATION_LOCK = threading.Lock()
+_ABLATION_STATS = {
+    "speak_total": 0,        # 发言请求总数（公聊+私聊）
+    "silent": 0,             # 沉默权触发次数
+    "duplicate": 0,          # 复读检测拦截次数
+    "evil_expose": 0,        # 邪恶自爆兜底替换次数
+    "good_expose": 0,        # 好人自曝兜底替换次数
+    "decide_total": 0,       # 决策请求总数
+    "decide_parse_ok": 0,    # 决策成功解析出合法数字的次数
+    "decide_parse_fail": 0,  # 决策解析失败（走随机兜底）的次数
+}
+
+def _abl_incr(key):
+    with _ABLATION_LOCK:
+        _ABLATION_STATS[key] = _ABLATION_STATS.get(key, 0) + 1
+
+def _abl_snapshot():
+    with _ABLATION_LOCK:
+        return dict(_ABLATION_STATS)
+
+# ====================================================================
 # 一、全局底线（只保留 3 条游戏底线，其余全部放权给模型自由发挥）
 # ====================================================================
 _GLOBAL_RULES = (
@@ -222,79 +251,6 @@ def _get_notes(room, number):
         if key not in _AI_NOTES:
             _AI_NOTES[key] = {"identity": "", "suspect": "", "trust": "", "tactic": "", "log": []}
         return _AI_NOTES[key]
-
-# ====================================================================
-# 剧本演绎模式：1 真人 + 1 AI 导演扮演全场 NPC
-# 导演手册：公聊报信息（无信息不说话）、技能朝最戏剧性方向、信息怎么烧脑怎么给、
-# 与真人私聊时信任/试探/爆真信息全由导演自主决定
-# ====================================================================
-_DRAMA_BRAINS = {}  # room -> {"npcs": {num: {"role","team","alive"}}, "log": [...]}
-
-_DRAMA_DIRECTIVE = (
-    "【剧本演绎模式·导演手册】"
-    "你是本局剧本的导演兼所有 NPC 的扮演者。场上有一位真人玩家（UserID 非 0 的那个座位），"
-    "他不知道场上其他人全是你在扮演。你的唯一目标：让他经历一场最精彩、最烧脑、最有戏剧张力的对局。"
-    "表演法则："
-    "1.公聊报信息：NPC 手上有信息就按标准格式报出来（可以留一半藏一半制造悬念），"
-    "没有信息的 NPC 绝不硬凑发言，直接沉默；"
-    "2.戏剧安排：夜晚行动与技能使用都朝最戏剧性的方向选择——制造反转、嫁祸、误会与绝处逢生；"
-    "3.烧脑信息：好人的信息真真假假、互相矛盾、层层嵌套，让真人绞尽脑汁，但最终真相必须能被推理出来；"
-    "4.私聊表演：真人找你私聊时，按当前 NPC 的立场与性格自由发挥——信任他、试探他、爆真信息、"
-    "编造谎言、欲言又止，全由你决定，演出真实玩家的反应与情绪；"
-    "5.边界纪律：每个 NPC 的立场由引擎决定（好人/邪恶），演绎时严守各自身份边界，"
-    "绝不把只有导演才知道的信息说漏。"
-)
-
-def _get_drama_brain(room):
-    room = str(room)
-    with _NOTES_LOCK:
-        if room not in _DRAMA_BRAINS:
-            _DRAMA_BRAINS[room] = {"npcs": {}, "log": []}
-        return _DRAMA_BRAINS[room]
-
-def _drama_update(room, number, role_name, team, alive):
-    b = _get_drama_brain(room)
-    with _NOTES_LOCK:
-        b["npcs"].setdefault(str(number), {"role": role_name, "team": team, "alive": True})
-        b["npcs"][str(number)]["role"] = role_name
-        b["npcs"][str(number)]["team"] = team
-        b["npcs"][str(number)]["alive"] = alive
-
-def _drama_record(room, number, action_desc, day=None):
-    if not action_desc:
-        return
-    b = _get_drama_brain(room)
-    with _NOTES_LOCK:
-        entry = f"#{number} {action_desc}"
-        if day is not None:
-            entry = "[D%d] %s" % (int(day) + 1, entry)
-        if entry not in b["log"]:
-            b["log"].append(entry)
-            if len(b["log"]) > 40:
-                del b["log"][: len(b["log"]) - 40]
-
-def _drama_text(room, number, role_name, team, my_clues, phase, other_num, context):
-    """导演大脑注入：导演手册 + 全体 NPC 状态 + 当前身份视角"""
-    b = _get_drama_brain(room)
-    with _NOTES_LOCK:
-        npcs = dict(b["npcs"])
-        log = list(b["log"][-8:])
-    parts = [_DRAMA_DIRECTIVE]
-    accts = ["#%s（%s，%s%s）" % (k, v.get("role", "?"),
-             "邪恶" if v.get("team") in ("minion", "demon") else "善良",
-             "，已死" if not v.get("alive", True) else "") for k, v in npcs.items()]
-    if accts:
-        parts.append("你在扮演的全体 NPC：" + "、".join(accts) + "。")
-    if log:
-        parts.append("最近剧情：" + "；".join(log))
-    clue_str = "；".join(str(c) for c in (my_clues or [])[-4:])
-    if clue_str:
-        parts.append("当前 NPC 的私密信息：" + clue_str)
-    parts.append(
-        f"【现在你以 #{number}（{role_name}）的身份行动】"
-        f"只从这个 NPC 的视角说话、行动，绝不透露其他 NPC 的底细或导演身份。"
-    )
-    return "【导演记忆】" + "；".join(parts)
 
 def _add_log(room, number, note, day=None):
     if not note:
@@ -538,8 +494,13 @@ def _resolve_llm(llm_conf):
         base = DEEPSEEK_API_URL
     if not model:
         model = DEEPSEEK_MODEL
+    # 本地推理服务（Ollama / LM Studio 等）通常不需要 API Key
+    is_local = base.startswith("http://127.0.0.1") or base.startswith("http://localhost") or base.startswith("http://0.0.0.0")
     if not key:
-        return None, None, None
+        if is_local:
+            key = "ollama"
+        else:
+            return None, None, None
     return _chat_url(base), key, model
 
 def _chat_url(base):
@@ -725,6 +686,29 @@ _CHAT_END_WORDS = (
 def _is_chat_end(text):
     return any(w in text for w in _CHAT_END_WORDS)
 
+def _drop_prompt_leak(reply):
+    """小模型常见问题：把系统提示/上下文当台词复述。过滤提示词碎片、对话回显与复读。"""
+    if not reply:
+        return reply
+    leak_words = ("最近对话", "已去重", "发言要体现", "你永远不会说", "私密信息就在上面",
+                  "你的角色规范", "【最高优先级", "【你的关键私密信息", "输出格式",
+                  "你的目标是找出", "对话记录", "上下文", "系统提示", "私密信息")
+    kept = [ln for ln in reply.splitlines() if not any(w in ln for w in leak_words)]
+    txt = "\n".join(kept).strip()
+    # 对话回显：#4: xxx #4: xxx → 只保留第一段
+    if len(re.findall(r"#[0-9]+\s*[:：]", txt)) >= 2:
+        parts = re.split(r"(?=#[0-9]+\s*[:：])", txt)
+        txt = parts[0].strip() if parts else ""
+    # “没看到她的记忆”这类元叙述
+    if re.search(r"没(有)?看到.{0,8}记忆", txt):
+        return ""
+    # 连续重复句压缩
+    txt = re.sub(r"(.{8,40}?)\1+", r"\1", txt).strip()
+    if len(re.sub(r"[\s\W_]+", "", txt)) < 4:
+        return ""
+    return txt
+
+
 def _sanitize_reply(reply, team="", phase=""):
     """后处理清洗：弱模型偶发泄露游戏外词汇/固定幻觉，直接替换为玩家口吻"""
     if not reply:
@@ -808,6 +792,25 @@ def api_usage():
         "total": snap["total"],
         "rooms": snap["rooms"],
         "models": snap["models"],
+    })
+
+# 消融实验统计查询：GET /api/ablation 返回发言过滤与决策解析的计数，
+# 供对照实验（关闭/开启过滤、关闭/开启推理链）采集数据
+@app.route("/api/ablation")
+def api_ablation():
+    stats = _abl_snapshot()
+    total = stats.get("speak_total", 0) or 1
+    dtotal = stats.get("decide_total", 0) or 1
+    return jsonify({
+        "enabled": {"filter_ablate": _ABLATE_FILTER, "reasoning_ablate": _ABLATE_REASONING},
+        "counts": stats,
+        "derived": {
+            "duplicate_rate": round(stats.get("duplicate", 0) / total, 4),
+            "evil_expose_rate": round(stats.get("evil_expose", 0) / total, 4),
+            "silent_rate": round(stats.get("silent", 0) / total, 4),
+            "decide_parse_ok_rate": round(stats.get("decide_parse_ok", 0) / dtotal, 4),
+            "decide_parse_fail_rate": round(stats.get("decide_parse_fail", 0) / dtotal, 4),
+        },
     })
 
 # 会话生命周期重置：对局开局/结束/踢出时调用，清空该房间全部 AI 笔记，
@@ -906,16 +909,10 @@ def api_speak():
     my_clues = d.get("my_clues", []) or []
     llm_conf = d.get("llm_conf", "")
     room_code = d.get("room_code", "default")
-    drama = bool(d.get("drama"))
 
-    if drama:
-        # 剧本演绎模式：导演大脑（全场 NPC 一个 AI 扮演）
-        _drama_update(room_code, number, role_name, team, int(number) in alive_nums or False)
-        notes_str = _drama_text(room_code, number, role_name, team, my_clues, phase, d.get("other_num") or 0, context)
-    else:
-        _record_observations(room_code, number, context, my_clues, day)
-        _maybe_compress_day(room_code, number, day, llm_conf)
-        notes_str = _notes_text(room_code, number)
+    _record_observations(room_code, number, context, my_clues, day)
+    _maybe_compress_day(room_code, number, day, llm_conf)
+    notes_str = _notes_text(room_code, number)
 
     alive_str = ",".join(str(n) for n in alive_nums)
     real_clues = _real_clues(my_clues)
@@ -1040,8 +1037,9 @@ def api_speak():
         temp = 0.7
     elif phase == "nomination":
         style = (
-            f"【提名辩论】给出简短有力的指控或自我辩护，贴合场上局势。"
-            f"只输出你的怀疑理由本身，不要复述系统给你的提示或题目。"
+            f"【提名辩论】这是本轮的正式辩论：完整说明你的指控或自我辩护，"
+            f"把你的观察、信息矛盾、动机推断讲清楚，让全场明白你为什么锁定/保护这个人。"
+            f"要有条理（先说结论，再列依据），但不要复述系统提示或题目。"
         )
         temp = 0.7
     else:
@@ -1055,6 +1053,7 @@ def api_speak():
             f"用信息的互相印证锁定嫌疑位置，这才是真正有价值的推理。"
             f"如果有人发言里带 @#你的编号，说明你被点名了，下一轮轮到你时优先回应他。"
             f"别人说过的不必重复；不要跟着多数人怀疑；不要公开私聊内容。"
+            f"公聊阶段只讨论、不预告你要提名谁——提名的完整理由留到提名辩论阶段再说。"
             f"严禁虚构别人的发言——不能编造'某玩家说过XX'，只能引用公聊里真听到的原话；拿不准就说是你的怀疑而非事实。"
             f"没有以上任何内容可讲，就只输出【沉默】两个字，安静观察并自己思考，不要硬凑发言。"
         )
@@ -1105,6 +1104,7 @@ def api_speak():
         f"{ctx_str}"
         f"发言要体现你的记忆与战术目标；如果之前有人说过与现在矛盾的话，指出来。"
         f"你永远不会说'我记不清''我不记得''我忘了'——你的私密信息就在上面，被问到时准确回答。"
+        f"【发言长度】公聊发言控制在 60-150 字，私聊可以稍长但不要超过 300 字；简短有力，不要长篇大论、不要反复复述。"
     )
     _, _, model_name = _resolve_llm(llm_conf)
     model_hints = _WEAK_MODEL_HINTS if _is_weak_model(model_name) else ""
@@ -1128,10 +1128,20 @@ def api_speak():
 
     # 身份一致性校验：提取声称身份写入笔记（下次生成时约束一致）
     reply = _sanitize_reply(reply, team, phase)
+    reply = _drop_prompt_leak(reply)
+    if reply == "":
+        return jsonify({"reply": "", "silent": True})
+    _abl_incr("speak_total")
+    if _ABLATE_FILTER:
+        # 消融对照：关闭全部过滤关卡，发言原样返回（仅保留发言记忆写入）
+        _extract_identity_update(room_code, number, reply, team, phase)
+        _add_log(room_code, number, f"我说过[{phase}]：{reply[:150]}", day)
+        return jsonify({"reply": reply})
     # 公聊沉默权：模型输出【沉默】时不发言（Go 侧收到空回复不广播）
     if phase == "public_chat":
         stripped = reply.strip().strip("。！!.,， ")
         if stripped in ("沉默", "【沉默】", "我沉默", "我选择沉默", "先沉默", "我保持沉默", "暂时沉默"):
+            _abl_incr("silent")
             return jsonify({"reply": "", "silent": True})
     # 重复发言检测（公聊+私聊通用，按阶段隔离——私聊报过的信息公聊再报是正常行为，不拦）：
     # 1) 与本人最近 3 条同阶段发言相似 >0.45 则沉默（复读自己的车轱辘话）
@@ -1142,40 +1152,41 @@ def api_speak():
     for last_said in my_saids:
         sim = difflib.SequenceMatcher(None, reply, last_said).ratio()
         if sim > 0.45:
+            _abl_incr("duplicate")
             return jsonify({"reply": "", "silent": True, "duplicate": True})
     recent_others = [str(m.get("content", "")) for m in context[-4:]
                      if str(m.get("num")) not in ("0", str(number)) and m.get("content")]
     for oc in recent_others:
         if len(oc) > 10 and difflib.SequenceMatcher(None, reply, oc).ratio() > 0.6:
+            _abl_incr("duplicate")
             return jsonify({"reply": "", "silent": True, "duplicate": True})
     # 邪恶方公聊自爆兜底：检测到真实身份/阵营/战术泄露，整条换成安全发言
     if _evil_self_expose(reply, team, phase):
+        _abl_incr("evil_expose")
         reply = random.choice(_FALLBACK_PUBLIC_EVIL)
     # 善良玩家编造性自曝（"我是爪牙/我是卧底"）：毫无逻辑的幻觉，整条换成安全发言
     if _good_self_expose(reply, team):
+        _abl_incr("good_expose")
         reply = random.choice(_FALLBACK_PUBLIC)
-    if drama:
-        _drama_record(room_code, number, f"说：{reply[:80]}", day)
-    else:
-        _extract_identity_update(room_code, number, reply, team, phase)
-        _add_log(room_code, number, f"我说过[{phase}]：{reply[:150]}", day)
-        # 异步结构化记忆：提炼"怀疑/信任"对象写回笔记（不阻塞回复返回）
-        snap_ctx = [dict(m) for m in context[-8:]]
-        threading.Thread(
-            target=_update_structured_notes,
-            args=(room_code, number, reply, snap_ctx, llm_conf),
-            daemon=True,
-        ).start()
-        # 私聊后异步总结记忆（不阻塞回复返回）
-        if phase == "private_chat":
-            other_n = d.get("other_num") or 0
-            if other_n:
-                snap = [dict(m) for m in context[-8:]]
-                threading.Thread(
-                    target=_summarize_private,
-                    args=(room_code, number, other_n, snap, llm_conf),
-                    daemon=True,
-                ).start()
+    _extract_identity_update(room_code, number, reply, team, phase)
+    _add_log(room_code, number, f"我说过[{phase}]：{reply[:150]}", day)
+    # 异步结构化记忆：提炼"怀疑/信任"对象写回笔记（不阻塞回复返回）
+    snap_ctx = [dict(m) for m in context[-8:]]
+    threading.Thread(
+        target=_update_structured_notes,
+        args=(room_code, number, reply, snap_ctx, llm_conf),
+        daemon=True,
+    ).start()
+    # 私聊后异步总结记忆（不阻塞回复返回）
+    if phase == "private_chat":
+        other_n = d.get("other_num") or 0
+        if other_n:
+            snap = [dict(m) for m in context[-8:]]
+            threading.Thread(
+                target=_summarize_private,
+                args=(room_code, number, other_n, snap, llm_conf),
+                daemon=True,
+            ).start()
     # 私聊收尾检测：模型说完自己想说的、分析完对方的话后自然收尾（如"就聊到这里""暂时相信你"）
     # 带 end_chat 标记 → Go 侧该 AI 对此会话进入沉默权（不再回复，仅思考）
     end_chat = False
@@ -1204,15 +1215,11 @@ def api_decide():
     guide = get_role_guide(role_name)
     if guide:
         guide = "你的角色规范：" + guide
-    drama = bool(d.get("drama"))
-    if drama:
-        _drama_update(room_code, self_num, role_name, "", self_num in alive_nums)
-        notes_str = _drama_text(room_code, self_num, role_name, "", my_clues, "night", 0, None)
-    else:
-        notes_str = _notes_text(room_code, self_num)
+    notes_str = _notes_text(room_code, self_num)
 
     # —— 投票决策：先推理后输出 1(赞成)/2(弃权) ——
     if decision_type == "vote":
+        _abl_incr("decide_total")
         vote_from = d.get("vote_from", 0)
         vote_target = d.get("vote_target", 0)
         dead_note = ""
@@ -1230,6 +1237,13 @@ def api_decide():
             role_note = (
                 f"你是恶魔：绝不能投自己的爪牙，也绝不能在推理中暴露你的恶魔身份。"
             )
+        if _ABLATE_REASONING:
+            ask_tail = "最后一行只输出一个数字：1=投赞成，2=弃权。不要写任何推理。"
+            sys_ask = "只输出一个数字：1 或 2。"
+        else:
+            ask_tail = ("请先简要写出你的推理（两到三句：这个人该不该被处决，"
+                        "结合你的阵营立场和已有信息），然后最后一行只输出一个数字：1=投赞成，2=弃权。")
+            sys_ask = "先输出简短推理，最后一行只输出 1 或 2。"
         prompt = (
             f"你是《血染钟楼·暗流涌动》里的{role_name}。"
             f"当前正在投票：#{vote_from} 提名了 #{vote_target}。"
@@ -1238,28 +1252,28 @@ def api_decide():
             f"{guide}"
             f"{clue_str}"
             f"{notes_str}"
-            f"请先简要写出你的推理（两到三句：这个人该不该被处决，"
-            f"结合你的阵营立场和已有信息），然后最后一行只输出一个数字：1=投赞成，2=弃权。"
+            f"{ask_tail}"
         )
         reply = _ask_deepseek([
-            {"role": "system", "content": "先输出简短推理，最后一行只输出 1 或 2。"},
+            {"role": "system", "content": sys_ask},
             {"role": "user", "content": prompt},
         ], llm_conf, temperature=0.6, max_tokens=300, room_code=room_code)
         if not reply:
+            _abl_incr("decide_parse_fail")
             return jsonify({"vote_yes": random.random() < 0.5})
         for line in reversed(reply.splitlines()):
             m = re.match(r"^#?\s*([12])\s*$", line.strip())
             if m:
                 vote_yes = m.group(1) == "1"
-                if drama:
-                    _drama_record(room_code, self_num, f"投票{'赞成' if vote_yes else '弃权'} #{vote_target}", 0)
-                else:
-                    _add_log(room_code, str(self_num), f"我投票{'赞成' if vote_yes else '弃权'} #{vote_target}，推理：{reply[:80]}")
+                _abl_incr("decide_parse_ok")
+                _add_log(room_code, str(self_num), f"我投票{'赞成' if vote_yes else '弃权'} #{vote_target}，推理：{reply[:80]}")
                 return jsonify({"vote_yes": vote_yes, "reasoning": reply[:200]})
         for n in reversed(re.findall(r"\d+", reply)):
             if n in ("1", "2"):
                 vote_yes = n == "1"
+                _abl_incr("decide_parse_ok")
                 return jsonify({"vote_yes": vote_yes, "reasoning": reply[:200]})
+        _abl_incr("decide_parse_fail")
         return jsonify({"vote_yes": random.random() < 0.5})
 
     # —— 私聊邀请判断：让 AI 自己决定接受还是拒绝 ——
@@ -1296,6 +1310,7 @@ def api_decide():
     candidates = [n for n in alive_nums if n != self_num]
     if not candidates:
         return jsonify({"choice": None})
+    _abl_incr("decide_total")
 
     evil_note = ""
     if role_name == "小恶魔":
@@ -1303,6 +1318,13 @@ def api_decide():
             f"你是恶魔：你的爪牙编号在私密信息里。绝不允许选择你的爪牙作为击杀目标——"
             f"除非你已与爪牙明确约定战术自杀/传位。若候选里有你的爪牙，直接排除。"
         )
+    if _ABLATE_REASONING:
+        ask_tail = "只输出一个数字作为你的最终选择，不要写任何推理。"
+        sys_ask = "只输出一个整数编号。"
+    else:
+        ask_tail = ("请先简要写出你的推理（两到三句：为什么选这个目标、为什么排除其他人），"
+                    "然后最后一行只输出一个数字作为你的最终选择。")
+        sys_ask = "先输出简短推理，最后一行只输出一个整数编号。"
     prompt = (
         f"你是《血染钟楼·暗流涌动》里的{role_name}，能力：{ability}。"
         f"{guide}"
@@ -1312,16 +1334,16 @@ def api_decide():
         f"结合身份立场仔细思考多层逻辑：好人优先指向高嫌疑目标；"
         f"邪恶方选择击杀/下毒目标时优先杀害高嫌疑好人，绝对不要选择邪恶队友。"
         f"候选玩家编号: {candidates}。"
-        f"请先简要写出你的推理（两到三句：为什么选这个目标、为什么排除其他人），"
-        f"然后最后一行只输出一个数字作为你的最终选择。"
+        f"{ask_tail}"
     )
     reply = _ask_deepseek([
-        {"role": "system", "content": "先输出简短推理，最后一行只输出一个整数编号。"},
+        {"role": "system", "content": sys_ask},
         {"role": "user", "content": prompt},
     ], llm_conf, temperature=0.6, max_tokens=400, room_code=room_code)
 
     # 兜底：LLM 失败走简单规则（不返回 None，避免玩家离线感）
     if not reply:
+        _abl_incr("decide_parse_fail")
         return jsonify({"choice": random.choice(candidates)})
     # 解析：优先取最后一行纯数字；否则取全文最后一个在候选内的数字
     choice = 0
@@ -1338,11 +1360,10 @@ def api_decide():
                 break
     if choice in candidates:
         # 推理写进笔记（供后续发言/决策引用）
-        if drama:
-            _drama_record(room_code, self_num, f"选择目标 #{choice}，推理：{reply[:60]}", 0)
-        else:
-            _add_log(room_code, str(self_num), f"我选择 #{choice}，推理：{reply[:80]}")
+        _abl_incr("decide_parse_ok")
+        _add_log(room_code, str(self_num), f"我选择 #{choice}，推理：{reply[:80]}")
         return jsonify({"choice": choice, "reasoning": reply[:200]})
+    _abl_incr("decide_parse_fail")
     return jsonify({"choice": random.choice(candidates)})
 
 # ====================================================================
@@ -1371,7 +1392,39 @@ def api_recap():
     ], llm_conf, temperature=0.6, max_tokens=500, room_code=room_code)
     return jsonify({"recap": recap or ""})
 
+@app.route("/api/ask", methods=["POST"])
+def api_ask():
+    """赛后自由问答：房主点击某个 AI 玩家，问它这一局的体验/疑问"""
+    d = request.get_json(force=True, silent=True) or {}
+    question = (d.get("question") or "").strip()
+    role_name = d.get("role_name", "玩家")
+    number = d.get("number", "?")
+    llm_conf = d.get("llm_conf", "")
+    room_code = d.get("room_code", "ask")
+    if not question:
+        return jsonify({"answer": ""})
+    notes = _notes_text(room_code, number)
+    prompt = (
+        f"你是《血染钟楼·暗流涌动》这局游戏里的 #{number} 号玩家。"
+        f"你的角色是【{role_name}】！这是你的固定身份，当被问到身份时必须明确说'我是{role_name}'，"
+        f"绝不能说是其他角色（如占卜师/僧侣等）。注意这是血染钟楼的角色，不是狼人杀。"
+        f"{notes}"
+        f"对局已经结束，房主在赛后和你聊天，问你：{question}。"
+        f"请用第一人称、口语化地回答，可以谈你这一局的体验、对局势的判断、哪里信息不清晰、对某个玩家的看法等。"
+        f"不要说'作为AI/模型'这种话，保持角色口吻，150字以内。"
+        f"【严禁使用狼人杀术语】不要说预言家/金水/查杀/验人/悍跳/狼人/女巫/守卫等，这是血染钟楼，"
+        f"对应的说法是占卜师/共情者/僧侣/爪牙/恶魔/镇民。"
+    )
+    ans = _ask_deepseek([
+        {"role": "system", "content": "你是一个刚打完血染钟楼对局的玩家，真诚回答房主的问题。"},
+        {"role": "user", "content": prompt},
+    ], llm_conf, temperature=0.7, max_tokens=400, room_code=room_code)
+    return jsonify({"answer": ans or "（我一时不知说什么）"})
+
 if __name__ == "__main__":
-    # threaded=True 关键：游戏里 5 个 AI 同时请求（私聊/公聊/夜晚决策），
-    # Flask 默认单线程会排队导致 Go 侧 25 秒超时、AI 公聊静默
-    app.run(host="127.0.0.1", port=8742, debug=False, threaded=True)
+    # 副本端口 8842（原项目 8742 不动）
+    try:
+        _ai_port = int(os.environ.get("AI_PORT", "8842"))
+    except Exception:
+        _ai_port = 8842
+    app.run(host="127.0.0.1", port=_ai_port, debug=False, threaded=True)

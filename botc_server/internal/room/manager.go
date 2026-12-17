@@ -60,10 +60,8 @@ func (m *Manager) Get(code string) *Room {
 }
 
 // Create 创建房间：内存 + DB + 启动 goroutine
-// drama=true 为剧本演绎模式：1 真人 + AI 导演扮演全场 NPC
-func (m *Manager) Create(code string, hostID uint, hostName string, drama ...bool) *Room {
-	isDrama := len(drama) > 0 && drama[0]
-	rec := model.Room{RoomCode: code, HostID: hostID, Status: "waiting", MaxPlayers: 8, Drama: isDrama}
+func (m *Manager) Create(code string, hostID uint, hostName string) *Room {
+	rec := model.Room{RoomCode: code, HostID: hostID, Status: "waiting", MaxPlayers: 8}
 	m.DB.Create(&rec)
 	m.DB.Create(&model.RoomSeat{RoomID: rec.ID, UserID: &hostID, SeatNumber: 0})
 
@@ -80,7 +78,6 @@ func (m *Manager) Create(code string, hostID uint, hostName string, drama ...boo
 		mgr:     m,
 		msgSeq:  0,
 		stories: make(map[int][]string),
-		Drama:   isDrama,
 	}
 	m.mu.Lock()
 	m.rooms[code] = r
@@ -126,8 +123,6 @@ func (m *Manager) Delete(code string) {
 	m.mu.Unlock()
 	if ok {
 		close(r.quit)
-		// 清除剧本演绎房间标记（随房间销毁）
-		m.AI.SetRoomDrama(r.Code, false)
 		// 解散房间：清空该房间 AI 笔记（对局生命周期信号，异步不阻塞销毁）
 		go func() {
 			defer func() { _ = recover() }()
@@ -229,6 +224,13 @@ func restorePlayingFromDB(m *Manager, rec *model.Room) *Room {
 	// 私聊状态初始化（恢复 private_chat 阶段的存档时防 nil map panic）
 	r.privateInvites = map[int]int{}
 	r.privateSessions = map[int]map[int]bool{}
+	// 恢复说书人信息（"我的笔记" → 说书人给我的信息）
+	if rec.Stories != "" {
+		var st map[int][]string
+		if err := json.Unmarshal([]byte(rec.Stories), &st); err == nil && st != nil {
+			r.stories = st
+		}
+	}
 	// 恢复即视为空置起点：3 分钟内无真人加入 → 自动复位（防止对局垃圾堆积）
 	r.abandonedAt = time.Now()
 	return r
@@ -246,7 +248,6 @@ func restoreFromDB(m *Manager, rec *model.Room) *Room {
 		mgr:        m,
 		stories:    make(map[int][]string),
 		WatchMode:  rec.WatchMode,
-		Drama:      rec.Drama,
 	}
 	for _, s := range rec.Seats {
 		name := ""

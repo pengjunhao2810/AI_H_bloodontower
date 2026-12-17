@@ -114,12 +114,11 @@ func main() {
 		api.GET("/games", handler.AuthRequired(), h.MyGames)
 		api.GET("/games/:id/replay", handler.AuthRequired(), h.GameReplay)
 		api.POST("/llm_ping", handler.AuthRequired(), h.LLMPing)
+		api.POST("/ask_ai", handler.AuthRequired(), h.AskAI)
 		api.GET("/ai_usage", handler.AuthRequired(), h.AIUsage)
 	api.GET("/captcha", h.Captcha)
-		api.GET("/tasks", handler.AuthRequired(), h.Tasks)
-		api.POST("/tasks/claim", handler.AuthRequired(), h.TaskClaim)
 		api.GET("/leaderboard", h.Leaderboard)
-		api.POST("/profile", handler.AuthRequired(), h.Profile)
+		api.GET("/script", h.ScriptInfo)
 		api.GET("/announcements", h.Announcements)
 	}
 
